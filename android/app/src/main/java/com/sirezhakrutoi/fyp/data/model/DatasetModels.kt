@@ -201,10 +201,13 @@ data class BossGuideRecord(
     val descriptionRu: String = "",
     val descriptionEn: String = "",
     val resistances: Map<String, Int> = emptyMap(),
+    val immunities: List<String> = emptyList(),
     val mechanicsRu: String = "",
     val mechanicsEn: String = "",
     val tacticsRu: String = "",
     val tacticsEn: String = "",
+    val wikiUrlEn: String = "",
+    val wikiUrlRu: String = "",
     val dropMaterialIds: List<String> = emptyList(),
     val characterIds: List<String> = emptyList(),
 ) {
@@ -212,6 +215,28 @@ data class BossGuideRecord(
     fun localizedDesc(lang: String): String = if (lang == "ru") descriptionRu.ifBlank { descriptionEn } else descriptionEn.ifBlank { descriptionRu }
     fun localizedMechanics(lang: String): String = if (lang == "ru") mechanicsRu.ifBlank { mechanicsEn } else mechanicsEn.ifBlank { mechanicsRu }
     fun localizedTactics(lang: String): String = if (lang == "ru") tacticsRu.ifBlank { tacticsEn } else tacticsEn.ifBlank { tacticsRu }
+    fun localizedWikiUrl(lang: String): String = if (lang == "ru") wikiUrlRu.ifBlank { wikiUrlEn } else wikiUrlEn.ifBlank { wikiUrlRu }
+
+    fun localizedRegion(lang: String): String {
+        val raw = region.trim()
+        if (raw.isBlank()) return ""
+        if (lang != "ru") return raw
+        return when (raw.lowercase()) {
+            "mondstadt" -> "Мондштадт"
+            "liyue" -> "Ли Юэ"
+            "inazuma" -> "Инадзума"
+            "sumeru" -> "Сумеру"
+            "fontaine" -> "Фонтейн"
+            "natlan" -> "Натлан"
+            "nod-krai" -> "Нод-Край"
+            "temple of space" -> "Храм Пространства"
+            "snezhnaya" -> "Снежная"
+            "enkanomiya" -> "Энканомия"
+            "the chasm" -> "Разлом"
+            "sea of bygone eras" -> "Море древности"
+            else -> raw
+        }
+    }
 }
 
 @Serializable
@@ -235,12 +260,26 @@ data class LoadedDataset(
     val promoCodes: List<PromoCodeRecord> = emptyList(),
 ) {
     fun characters(lang: String, showBeta: Boolean): List<CharacterRecord> {
-        val list = if (lang == "ru") charactersRu else charactersEn
-        return if (showBeta) list else list.filter { !it.beta }
+        val primary = if (lang == "ru") charactersRu else charactersEn
+        val fallback = if (lang == "ru") charactersEn else charactersRu
+        val merged = if (fallback.size > primary.size) {
+            val seen = primary.mapTo(HashSet()) { it.id }
+            primary + fallback.filter { it.id !in seen }
+        } else {
+            primary
+        }
+        return if (showBeta) merged else merged.filter { !it.beta }
     }
 
     fun weapons(lang: String, showBeta: Boolean): List<WeaponRecord> {
-        val list = if (lang == "ru") weaponsRu else weaponsEn
-        return if (showBeta) list else list.filter { !it.beta }
+        val primary = if (lang == "ru") weaponsRu else weaponsEn
+        val fallback = if (lang == "ru") weaponsEn else weaponsRu
+        val merged = if (fallback.size > primary.size) {
+            val seen = primary.mapTo(HashSet()) { it.id }
+            primary + fallback.filter { it.id !in seen }
+        } else {
+            primary
+        }
+        return if (showBeta) merged else merged.filter { !it.beta }
     }
 }

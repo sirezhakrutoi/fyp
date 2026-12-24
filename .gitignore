@@ -23,8 +23,10 @@ cookies*.txt
 
 # Android / Gradle / Kotlin build artifacts
 .gradle/
+.kotlin/
 **/build/
 android/.gradle/
+android/.kotlin/
 android/build/
 android/app/build/
 android/captures/

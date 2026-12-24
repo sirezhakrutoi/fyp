@@ -1,5 +1,5 @@
-# Keep kotlinx.serialization generated classes & serializers
--keepattributes *Annotation*, InnerClasses
+# Keep kotlinx.serialization generated classes, serializers & @Serializable models
+-keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -8,6 +8,9 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,includedescriptorclasses class com.sirezhakrutoi.fyp.**$$serializer { *; }
+-keep class com.sirezhakrutoi.fyp.data.model.** { *; }
+-keep class com.sirezhakrutoi.fyp.data.local.** { *; }
+-keep class com.sirezhakrutoi.fyp.domain.** { *; }
 -keepclassmembers class com.sirezhakrutoi.fyp.** {
     *** Companion;
 }
@@ -15,10 +18,13 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# Room
+# Room & SQLite
 -keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class *
+-keep @androidx.room.Dao interface *
 -dontwarn androidx.room.paging.**
 
-# OkHttp
+# OkHttp / Coil 3
 -dontwarn okhttp3.**
 -dontwarn okio.**
+-dontwarn javax.annotation.**

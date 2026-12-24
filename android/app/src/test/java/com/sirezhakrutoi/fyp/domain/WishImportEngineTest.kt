@@ -81,4 +81,29 @@ class WishImportEngineTest {
         assertTrue(exported.contains("wish-counter-character-event"))
         assertTrue(exported.contains("wish-counter-chronicled"))
     }
+
+    @Test
+    fun `Paimon moe duplicate item slug ids do not collapse distinct pulls`() {
+        val paimonWithSlugs = """
+            {
+              "wish-counter-character-event": {
+                "total": 3,
+                "pulls": [
+                  {"id": "cool_steel", "name": "Cool Steel", "type": "weapon", "rarity": 3, "time": "2025-03-01 12:00:00"},
+                  {"id": "cool_steel", "name": "Cool Steel", "type": "weapon", "rarity": 3, "time": "2025-03-01 12:00:00"},
+                  {"id": "cool_steel", "name": "Cool Steel", "type": "weapon", "rarity": 3, "time": "2025-03-01 12:05:00"}
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val r1 = WishImportEngine.importFromJson(paimonWithSlugs, emptyList(), stdNames).getOrThrow()
+        assertEquals(3, r1.mergedRecords.size)
+        assertEquals(3, r1.newAddedCount)
+
+        // Re-importing the exact same Paimon.moe export must still add 0 duplicates
+        val r2 = WishImportEngine.importFromJson(paimonWithSlugs, r1.mergedRecords, stdNames).getOrThrow()
+        assertEquals(3, r2.mergedRecords.size)
+        assertEquals(0, r2.newAddedCount)
+    }
 }

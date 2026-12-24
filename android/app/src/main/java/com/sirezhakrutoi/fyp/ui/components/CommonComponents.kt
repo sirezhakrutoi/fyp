@@ -21,8 +21,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -100,6 +103,7 @@ fun FypParchmentButton(
     capsule: Boolean = false,
 ) {
     val shape = RoundedCornerShape(if (capsule) FypDimens.RadiusCapsule else FypDimens.RadiusControl)
+    val contentTint = if (enabled) FypColors.ParchmentInk else FypColors.TextMuted
     Button(
         onClick = onClick,
         enabled = enabled,
@@ -114,11 +118,17 @@ fun FypParchmentButton(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     ) {
         if (icon != null) {
-            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentTint,
+                modifier = Modifier.size(18.dp),
+            )
             Spacer(Modifier.width(8.dp))
         }
         Text(
             text = text,
+            color = contentTint,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -126,7 +136,7 @@ fun FypParchmentButton(
     }
 }
 
-/** Secondary dark outlined button with flat muted border. */
+/** Secondary dark outlined button with flat muted border and explicit light text/icon contrast. */
 @Composable
 fun FypOutlinedButton(
     text: String,
@@ -137,6 +147,7 @@ fun FypOutlinedButton(
     accentColor: Color = FypColors.TextPrimary,
     borderColor: Color = FypColors.BorderFrame,
 ) {
+    val contentTint = if (enabled) accentColor else FypColors.TextMuted
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
@@ -151,11 +162,17 @@ fun FypOutlinedButton(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     ) {
         if (icon != null) {
-            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(17.dp))
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentTint,
+                modifier = Modifier.size(17.dp),
+            )
             Spacer(Modifier.width(6.dp))
         }
         Text(
             text = text,
+            color = contentTint,
             style = MaterialTheme.typography.labelLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -165,6 +182,7 @@ fun FypOutlinedButton(
 
 /**
  * In-game styled modal dialog (#383F4E matte slate shell with single 1.5dp #888172 inset border).
+ * Uses decorFitsSystemWindows = false + imePadding() so soft keyboard never covers inputs inside dialogs.
  * Dismisses cleanly via top-right close button, backdrop tap, or system Back (no duplicate bottom Close button).
  */
 @Composable
@@ -177,18 +195,24 @@ fun FypGameModal(
 ) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.62f))
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onDismiss,
                 )
-                .padding(horizontal = 16.dp, vertical = 24.dp),
+                .padding(horizontal = 14.dp, vertical = 16.dp),
             contentAlignment = Alignment.Center,
         ) {
             Surface(
@@ -225,7 +249,7 @@ fun FypGameModal(
                                     text = title,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = FypColors.TextPrimary,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (!subtitle.isNullOrBlank()) {
@@ -233,7 +257,7 @@ fun FypGameModal(
                                         text = subtitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = FypColors.TextSecondary,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }

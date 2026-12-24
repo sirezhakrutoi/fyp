@@ -4,6 +4,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -27,70 +28,72 @@ private val FypDarkScheme = darkColorScheme(
     onError = FypColors.Canvas,
 )
 
-// Clean sans-serif hierarchy, weights 400 / 500 / 600 only (no font salad, no tracked ALL CAPS)
+// IMPORTANT: Never hardcode `color` on Typography TextStyles — leave Color.Unspecified so
+// LocalContentColor (e.g., dark ParchmentInk on light Parchment buttons, light TextPrimary on dark surfaces)
+// ALWAYS propagates cleanly without white-on-light contrast bugs!
 val FypTypography = Typography(
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 26.sp,
-        color = FypColors.TextPrimary,
+        color = Color.Unspecified,
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 22.sp,
-        color = FypColors.TextPrimary,
+        color = Color.Unspecified,
     ),
     titleSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 14.sp,
         lineHeight = 19.sp,
-        color = FypColors.TextPrimary,
+        color = Color.Unspecified,
     ),
     bodyLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
         lineHeight = 21.sp,
-        color = FypColors.TextPrimary,
+        color = Color.Unspecified,
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 13.5.sp,
         lineHeight = 19.sp,
-        color = FypColors.TextPrimary,
+        color = Color.Unspecified,
     ),
     bodySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        color = FypColors.TextSecondary,
+        color = Color.Unspecified,
     ),
     labelLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 13.5.sp,
         lineHeight = 18.sp,
-        color = FypColors.TextPrimary,
+        color = Color.Unspecified,
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        color = FypColors.TextSecondary,
+        color = Color.Unspecified,
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 14.sp,
-        color = FypColors.TextMuted,
+        color = Color.Unspecified,
     ),
 )
 

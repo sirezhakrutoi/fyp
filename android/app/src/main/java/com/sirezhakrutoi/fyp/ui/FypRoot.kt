@@ -1,5 +1,6 @@
 package com.sirezhakrutoi.fyp.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -13,9 +14,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -64,6 +67,7 @@ import com.sirezhakrutoi.fyp.ui.theme.FypMotion
 /**
  * Root Compose shell:
  *  - Approved 5-tab navigation (zero clipping at 360dp): План · Расчёт · Архив · Крутки · Ещё
+ *  - Hierarchical BackHandler: closes overlays/modals -> sub-screens -> previous tab / PLAN -> exit only at root PLAN
  *  - Fullscreen AppSample Map overlay (launched from TopBar or More)
  *  - Real 7-Element Loading Screen (ONLY on genuine seed unpack or remote dataset sync!)
  *  - Global modals (FYP Menu, Traveler Wizard, GOOD Import, Wish Import, AI Skill)
@@ -80,6 +84,12 @@ fun FypRoot(vm: FypViewModel) {
     val showWishImport by vm.showWishImportModal.collectAsState()
     val loading by vm.loadingOverlay.collectAsState()
     val ru = settings.language == "ru"
+
+    // Tab-level BackHandler: when on any non-PLAN tab (and no modal/overlay/detail screen intercepts first),
+    // return to previous tab or PLAN instead of exiting the app immediately!
+    BackHandler(enabled = activeTab != MainTab.PLAN && !showMap && !loading.visible) {
+        vm.navigateBackTab()
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
@@ -113,7 +123,9 @@ fun FypRoot(vm: FypViewModel) {
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .padding(bottom = innerPadding.calculateBottomPadding()),
+                    .padding(bottom = innerPadding.calculateBottomPadding())
+                    .consumeWindowInsets(innerPadding)
+                    .imePadding(),
             ) {
                 Crossfade(
                     targetState = activeTab,

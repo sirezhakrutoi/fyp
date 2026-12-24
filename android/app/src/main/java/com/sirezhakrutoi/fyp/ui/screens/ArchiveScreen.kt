@@ -1,5 +1,6 @@
 package com.sirezhakrutoi.fyp.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -97,6 +98,15 @@ fun ArchiveScreen(vm: FypViewModel) {
     val chars = remember(ds, lang, settings.showBeta) { ds.characters(lang, settings.showBeta) }
     val weapons = remember(ds, lang, settings.showBeta) { ds.weapons(lang, settings.showBeta) }
 
+    BackHandler(enabled = selectedCharId != null || selectedWeaponId != null || selectedBossId != null || searchQuery.isNotEmpty()) {
+        when {
+            selectedCharId != null -> selectedCharId = null
+            selectedWeaponId != null -> selectedWeaponId = null
+            selectedBossId != null -> selectedBossId = null
+            searchQuery.isNotEmpty() -> searchQuery = ""
+        }
+    }
+
     // Detail screens
     val activeChar = selectedCharId?.let { id -> chars.firstOrNull { it.id == id } }
     if (activeChar != null) {
@@ -131,6 +141,7 @@ fun ArchiveScreen(vm: FypViewModel) {
             boss = activeBoss,
             dataset = ds,
             lang = lang,
+            browserMode = settings.linkBrowserMode,
             onBack = { selectedBossId = null },
             onSelectCharacter = { cid ->
                 selectedBossId = null
@@ -369,7 +380,13 @@ fun ArchiveScreen(vm: FypViewModel) {
                     val q = searchQuery.trim().lowercase()
                     ds.bosses.filter { b ->
                         (bossCatFilter == null || b.category == bossCatFilter) &&
-                            (q.isEmpty() || b.nameRu.lowercase().contains(q) || b.nameEn.lowercase().contains(q))
+                            (
+                                q.isEmpty() ||
+                                    b.nameRu.lowercase().contains(q) ||
+                                    b.nameEn.lowercase().contains(q) ||
+                                    b.region.lowercase().contains(q) ||
+                                    b.localizedRegion(lang).lowercase().contains(q)
+                                )
                     }
                 }
 
@@ -384,6 +401,8 @@ fun ArchiveScreen(vm: FypViewModel) {
                             "legend" -> if (ru) "Местная легенда" else "Local Legend"
                             else -> if (ru) "Мировой босс" else "World Boss"
                         }
+                        val regionLabel = b.localizedRegion(lang)
+                        val previewSnippet = b.localizedTactics(lang).ifBlank { b.localizedMechanics(lang) }
                         FypCard(
                             padding = PaddingValues(10.dp),
                             onClick = { selectedBossId = b.id },
@@ -400,17 +419,30 @@ fun ArchiveScreen(vm: FypViewModel) {
                                     Text(
                                         text = b.localizedName(lang),
                                         style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val subMeta = buildString {
+                                        append(catLabel)
+                                        if (regionLabel.isNotBlank()) {
+                                            append(" · ")
+                                            append(regionLabel)
+                                        }
+                                        if (b.immunities.isNotEmpty()) {
+                                            val immStr = b.immunities.joinToString("/") { LlmCopyFormatter.localizeElement(it, ru) }
+                                            append(if (ru) " · Иммун.: $immStr" else " · Immune: $immStr")
+                                        }
+                                    }
+                                    Text(
+                                        text = subMeta,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = FypColors.Gold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Text(
-                                        text = if (b.region.isNotBlank()) "$catLabel · ${b.region}" else catLabel,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = FypColors.Gold,
-                                    )
-                                    if (b.localizedTactics(lang).isNotBlank()) {
+                                    if (previewSnippet.isNotBlank()) {
                                         Text(
-                                            text = b.localizedTactics(lang),
+                                            text = previewSnippet.replace("\n", " "),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = FypColors.TextSecondary,
                                             maxLines = 2,
@@ -1125,30 +1157,59 @@ private fun BossDetailView(
     boss: BossGuideRecord,
     dataset: LoadedDataset,
     lang: String,
+    browserMode: String,
     onBack: () -> Unit,
     onSelectCharacter: (String) -> Unit,
 ) {
+    val context = LocalContext.current
     val ru = lang == "ru"
-    val charsMap = remember(dataset, lang) { (if (ru) dataset.charactersRu else dataset.charactersEn).associateBy { it.id } }
+    val charsMap = remember(dataset, lang) {
+        dataset.characters(lang, showBeta = true).associateBy { it.id }
+    }
+    val regionLabel = boss.localizedRegion(lang)
+    val immuneSet = remember(boss.immunities) { boss.immunities.map { it.lowercase() }.toSet() }
+    val mechanicsText = boss.localizedMechanics(lang)
+    val tacticsText = boss.localizedTactics(lang)
+    val wikiUrl = boss.localizedWikiUrl(lang).ifBlank {
+        "https://genshin-impact.fandom.com/wiki/Special:Search?query=${android.net.Uri.encode(boss.nameEn)}"
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = FypColors.TextPrimary)
             }
-            RarityPortrait(boss.iconUrl, if (boss.category == "weekly") 5 else 4, boss.localizedName(lang), size = 46.dp)
+            RarityPortrait(
+                imageUrl = boss.iconUrl,
+                rarity = if (boss.category == "weekly") 5 else if (boss.category == "legend") 4 else 3,
+                contentDescription = boss.localizedName(lang),
+                size = 46.dp,
+            )
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(boss.localizedName(lang), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = boss.localizedName(lang),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 val cat = when (boss.category) {
                     "weekly" -> if (ru) "Еженедельный босс" else "Weekly Boss"
                     "legend" -> if (ru) "Местная легенда" else "Local Legend"
                     else -> if (ru) "Мировой босс" else "World Boss"
                 }
-                Text(if (boss.region.isNotBlank()) "$cat · ${boss.region}" else cat, style = MaterialTheme.typography.bodySmall, color = FypColors.Gold)
+                Text(
+                    text = if (regionLabel.isNotBlank()) "$cat · $regionLabel" else cat,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FypColors.Gold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
@@ -1157,27 +1218,69 @@ private fun BossDetailView(
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (boss.resistances.isNotEmpty()) {
+            if (boss.resistances.isNotEmpty() || boss.immunities.isNotEmpty()) {
                 item {
                     FypCard {
-                        Text(if (ru) "Сопротивления стихиям" else "Elemental Resistances", style = MaterialTheme.typography.titleSmall, color = FypColors.Gold)
+                        Text(
+                            text = if (ru) "Сопротивления и иммунитеты" else "Resistances & Immunities",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = FypColors.Gold,
+                        )
+                        if (boss.immunities.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            val immNames = boss.immunities.joinToString(", ") { el ->
+                                if (el.equals("Physical", true)) (if (ru) "Физ." else "Physical")
+                                else LlmCopyFormatter.localizeElement(el, ru)
+                            }
+                            Text(
+                                text = if (ru) "Иммунитет (не пробивается срезом): $immNames" else "Immune (cannot be shredded): $immNames",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = FypColors.SemDanger,
+                            )
+                        }
                         Spacer(Modifier.height(8.dp))
-                        val entries = boss.resistances.entries.toList()
-                        entries.chunked(4).forEach { row ->
-                            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                                row.forEach { (el, pct) ->
+                        val orderedElements = listOf("Pyro", "Hydro", "Anemo", "Electro", "Dendro", "Cryo", "Geo", "Physical")
+                        val displayElements = orderedElements.filter { el ->
+                            boss.resistances.containsKey(el) || immuneSet.contains(el.lowercase())
+                        }.ifEmpty { boss.resistances.keys.toList() }
+
+                        displayElements.chunked(4).forEach { row ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                row.forEach { el ->
+                                    val isImmune = immuneSet.contains(el.lowercase())
+                                    val pct = boss.resistances[el] ?: 10
                                     val color = when {
+                                        isImmune -> FypColors.SemDanger
                                         pct >= 50 -> FypColors.SemDanger
                                         pct < 10 -> FypColors.SemOk
                                         else -> FypColors.TextPrimary
                                     }
-                                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
                                         Text(
                                             text = if (el == "Physical") (if (ru) "Физ." else "Phys") else LlmCopyFormatter.localizeElement(el, ru),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = FypColors.TextMuted,
+                                            maxLines = 1,
                                         )
-                                        Text("$pct%", style = MaterialTheme.typography.labelLarge.tnum(), color = color)
+                                        Text(
+                                            text = if (isImmune) (if (ru) "Иммунитет" else "Immune") else "$pct%",
+                                            style = if (isImmune) {
+                                                MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                            } else {
+                                                MaterialTheme.typography.labelLarge.tnum()
+                                            },
+                                            color = color,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                 }
                             }
@@ -1185,28 +1288,69 @@ private fun BossDetailView(
                     }
                 }
             }
-            if (boss.localizedMechanics(lang).isNotBlank()) {
-                item { GuideTextCard(if (ru) "Механики" else "Mechanics", boss.localizedMechanics(lang)) }
+
+            if (mechanicsText.isBlank() && tacticsText.isBlank()) {
+                item {
+                    FypCard {
+                        Text(
+                            text = if (ru) "Боевой разбор пока не добавлен" else "Combat guide not yet available",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = FypColors.Gold,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = if (ru) "Для этого врага ещё нет подробного разбора фаз и тактики в базе. Откройте страницу на Wiki, чтобы посмотреть актуальные атаки и советы."
+                            else "Detailed phase mechanics and strategy for this enemy aren't in the dataset yet. Open the Wiki page for up-to-date attacks and tips.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FypColors.TextSecondary,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        FypParchmentButton(
+                            text = if (ru) "Открыть на Wiki" else "Open on Wiki",
+                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                            onClick = { ExternalLinksHelper.openUrl(context, wikiUrl, browserMode) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            } else {
+                if (tacticsText.isNotBlank()) {
+                    item { GuideTextCard(if (ru) "Тактика и советы" else "Strategy & Tips", tacticsText) }
+                }
+                if (mechanicsText.isNotBlank()) {
+                    item { GuideTextCard(if (ru) "Механики и атаки" else "Abilities & Mechanics", mechanicsText) }
+                }
+                item {
+                    FypOutlinedButton(
+                        text = if (ru) "Открыть подробнее на Wiki" else "Read more on Wiki",
+                        icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                        onClick = { ExternalLinksHelper.openUrl(context, wikiUrl, browserMode) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
-            if (boss.localizedTactics(lang).isNotBlank()) {
-                item { GuideTextCard(if (ru) "Тактика и уязвимости" else "Tactics & Vulnerabilities", boss.localizedTactics(lang)) }
-            }
+
             if (boss.localizedDesc(lang).isNotBlank()) {
                 item { GuideTextCard(if (ru) "Описание" else "Description", boss.localizedDesc(lang)) }
             }
+
             if (boss.characterIds.isNotEmpty()) {
                 item {
                     FypCard {
                         Text(if (ru) "Кому нужны материалы" else "Characters Using Drops", style = MaterialTheme.typography.titleSmall, color = FypColors.Gold)
                         Spacer(Modifier.height(8.dp))
                         Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             boss.characterIds.mapNotNull { charsMap[it] }.forEach { ch ->
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.width(56.dp).clickable { onSelectCharacter(ch.id) },
+                                    modifier = Modifier
+                                        .width(56.dp)
+                                        .clickable { onSelectCharacter(ch.id) },
                                 ) {
                                     RarityPortrait(ch.iconUrl, ch.rarity, ch.name, element = ch.element, size = 48.dp)
                                     Text(ch.name, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

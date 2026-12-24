@@ -57,8 +57,9 @@ fun WishImportModal(
 
     // Auto-detect getGachaLog URL in clipboard on modal open (RAM only!)
     LaunchedEffect(pendingUrl) {
-        if (!pendingUrl.isNullOrBlank()) {
-            authUrlInput = pendingUrl!!
+        val incoming = pendingUrl
+        if (!incoming.isNullOrBlank()) {
+            authUrlInput = incoming
         } else {
             val clip = vm.checkClipboardForAuthkey()
             if (clip != null) {
@@ -136,8 +137,8 @@ fun WishImportModal(
         )
         Spacer(Modifier.height(8.dp))
 
-        if (progressText != null) {
-            Text(progressText!!, style = MaterialTheme.typography.labelSmall, color = FypColors.Gold)
+        progressText?.let { status ->
+            Text(status, style = MaterialTheme.typography.labelSmall, color = FypColors.Gold)
             Spacer(Modifier.height(4.dp))
             LinearProgressIndicator(
                 color = FypColors.Gold,

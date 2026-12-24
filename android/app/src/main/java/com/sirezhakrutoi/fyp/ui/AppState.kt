@@ -42,7 +42,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,6 +86,8 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _activeTab = MutableStateFlow(MainTab.PLAN)
     val activeTab: StateFlow<MainTab> = _activeTab.asStateFlow()
+
+    private val _tabBackStack = MutableStateFlow<List<MainTab>>(emptyList())
 
     private val _showMapOverlay = MutableStateFlow(false)
     val showMapOverlay: StateFlow<Boolean> = _showMapOverlay.asStateFlow()
@@ -142,7 +144,7 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     val inventoryMaterials: StateFlow<Map<String, Int>> = db.inventoryDao().observeMaterials()
-        .combine(MutableStateFlow(Unit)) { list, _ -> list.associate { it.materialId to it.count } }
+        .map { list -> list.associate { it.materialId to it.count } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     val accountCharacters: StateFlow<List<AccountCharacterEntity>> = db.inventoryDao().observeCharacters()
@@ -155,14 +157,14 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val travelerProfile: StateFlow<TravelerProfileEntity> = db.inventoryDao().observeTraveler()
-        .combine(MutableStateFlow(Unit)) { profile, _ -> profile ?: defaultTravelerProfile() }
+        .map { profile -> profile ?: defaultTravelerProfile() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, defaultTravelerProfile())
 
     val wishes: StateFlow<List<WishRecordEntity>> = db.wishDao().observeWishes()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val bannerPityStates: StateFlow<Map<String, BannerPityStateEntity>> = db.wishDao().observePityStates()
-        .combine(MutableStateFlow(Unit)) { list, _ ->
+        .map { list ->
             val map = list.associateBy { it.bannerType }.toMutableMap()
             listOf(
                 CapturingRadianceEngine.BANNER_EVENT,
@@ -178,7 +180,7 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     val redeemedCodes: StateFlow<Set<String>> = db.promoDao().observeRedeemed()
-        .combine(MutableStateFlow(Unit)) { list, _ -> list.map { it.code.uppercase() }.toSet() }
+        .map { list -> list.map { it.code.uppercase() }.toSet() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     init {
@@ -230,7 +232,30 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tab: MainTab) {
+        val current = _activeTab.value
+        if (current == tab) return
+        if (tab == MainTab.PLAN) {
+            _tabBackStack.value = emptyList()
+        } else {
+            _tabBackStack.value = (_tabBackStack.value.filter { it != current } + current).takeLast(6)
+        }
         _activeTab.value = tab
+    }
+
+    /** Pops previous tab or returns to PLAN; returns true if handled (so app does NOT exit). */
+    fun navigateBackTab(): Boolean {
+        val stack = _tabBackStack.value
+        if (stack.isNotEmpty()) {
+            val prev = stack.last()
+            _tabBackStack.value = stack.dropLast(1)
+            _activeTab.value = prev
+            return true
+        }
+        if (_activeTab.value != MainTab.PLAN) {
+            _activeTab.value = MainTab.PLAN
+            return true
+        }
+        return false
     }
 
     fun openMap(open: Boolean) {
@@ -491,7 +516,7 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
                 maxOf(acc?.talentBurst ?: 1, 9),
             ),
         )
-        _activeTab.value = MainTab.CALC
+        selectTab(MainTab.CALC)
     }
 
     fun openWeaponInCalculator(weaponId: String) {
@@ -502,7 +527,7 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
             currentLevel = acc?.level?.coerceIn(1, 90) ?: 1,
             targetLevel = 90,
         )
-        _activeTab.value = MainTab.CALC
+        selectTab(MainTab.CALC)
     }
 
     fun updateMaterialStock(materialId: String, newCount: Int) = viewModelScope.launch {
@@ -558,7 +583,7 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
             if (s.language == "ru") "Цель добавлена в планировщик"
             else "Goal added to Planner",
         )
-        _activeTab.value = MainTab.PLAN
+        selectTab(MainTab.PLAN)
     }
 
     // --- GOOD Import & Traveler Setup Wizard ---
@@ -933,8 +958,8 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
                 _activeTab.value = MainTab.CALC
                 importGoodJson(raw)
             }
-            raw.contains("\"hk4e\"") || raw.contains("\"wish-counter-") || raw.contains("\"uigf_gacha_type\"") -> {
-                _activeTab.value = MainTab.WISHES
+            raw.contains("\"hk4e\"") || raw.contains("\"wish-counter-") || raw.contains("\"uigf_gacha_type\"") || raw.contains("\"uigf_version\"") || raw.contains("\"character-event\"") -> {
+                selectTab(MainTab.WISHES)
                 importWishesFromJson(raw)
             }
             else -> showMessage("Не удалось определить тип JSON-файла")

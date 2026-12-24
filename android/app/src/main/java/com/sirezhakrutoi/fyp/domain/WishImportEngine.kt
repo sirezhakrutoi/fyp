@@ -210,15 +210,20 @@ object WishImportEngine {
                 foundPaimon = true
                 pulls.forEachIndexed { idx, el ->
                     val obj = el as? JsonObject ?: return@forEachIndexed
-                    val id = obj["id"]?.jsonPrimitive?.content?.ifBlank { null }
-                        ?: "pm_${bannerType}_${obj["time"]?.jsonPrimitive?.content.orEmpty()}_$idx"
+                    val rawId = obj["id"]?.jsonPrimitive?.content?.trim().orEmpty()
                     val name = obj["name"]?.jsonPrimitive?.content
-                        ?: obj["id"]?.jsonPrimitive?.content
-                        ?: "Unknown"
+                        ?: rawId.ifBlank { "Unknown" }
+                    val time = obj["time"]?.jsonPrimitive?.content.orEmpty()
+                    // Paimon.moe often stores item slug (e.g. "cool_steel") in "id" instead of a unique gacha ID;
+                    // only trust rawId as unique if it looks like a numeric HoYo log ID (15+ digits).
+                    val id = if (rawId.length >= 15 && rawId.all { it.isDigit() }) {
+                        rawId
+                    } else {
+                        "pm_${bannerType}_${time}_${rawId.ifBlank { name }}_$idx"
+                    }
                     val type = obj["type"]?.jsonPrimitive?.content.orEmpty()
                     val rarity = obj["rarity"]?.jsonPrimitive?.intOrNull
                         ?: (if (type.equals("character", true) && obj["pity"]?.jsonPrimitive?.intOrNull ?: 0 > 10) 5 else 3)
-                    val time = obj["time"]?.jsonPrimitive?.content.orEmpty()
                     imported.add(
                         WishRecordEntity(
                             id = id,
