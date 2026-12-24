@@ -1,0 +1,943 @@
+package com.sirezhakrutoi.fyp.ui
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.sirezhakrutoi.fyp.data.local.AccountArtifactEntity
+import com.sirezhakrutoi.fyp.data.local.AccountCharacterEntity
+import com.sirezhakrutoi.fyp.data.local.AccountWeaponEntity
+import com.sirezhakrutoi.fyp.data.local.AppSettings
+import com.sirezhakrutoi.fyp.data.local.BannerPityStateEntity
+import com.sirezhakrutoi.fyp.data.local.FypDatabase
+import com.sirezhakrutoi.fyp.data.local.InventoryMaterialEntity
+import com.sirezhakrutoi.fyp.data.local.PlannerSubtaskEntity
+import com.sirezhakrutoi.fyp.data.local.PlannerTaskEntity
+import com.sirezhakrutoi.fyp.data.local.PlannerTaskWithSubtasks
+import com.sirezhakrutoi.fyp.data.local.PreferencesRepository
+import com.sirezhakrutoi.fyp.data.local.RedeemedCodeEntity
+import com.sirezhakrutoi.fyp.data.local.TravelerElementBuild
+import com.sirezhakrutoi.fyp.data.local.TravelerProfileEntity
+import com.sirezhakrutoi.fyp.data.local.WishRecordEntity
+import com.sirezhakrutoi.fyp.data.model.LoadedDataset
+import com.sirezhakrutoi.fyp.data.repo.DatasetSyncRepository
+import com.sirezhakrutoi.fyp.domain.CapturingRadianceEngine
+import com.sirezhakrutoi.fyp.domain.ExternalLinksHelper
+import com.sirezhakrutoi.fyp.domain.FiveStarOutcome
+import com.sirezhakrutoi.fyp.domain.FullBackupCodec
+import com.sirezhakrutoi.fyp.domain.FullBackupPayload
+import com.sirezhakrutoi.fyp.domain.GoodImportEngine
+import com.sirezhakrutoi.fyp.domain.GoodImportReport
+import com.sirezhakrutoi.fyp.domain.PlanJsonCodec
+import com.sirezhakrutoi.fyp.domain.ResinCalculator
+import com.sirezhakrutoi.fyp.domain.ResinNotificationScheduler
+import com.sirezhakrutoi.fyp.domain.ResourceCalculatorEngine
+import com.sirezhakrutoi.fyp.domain.TodayDungeonResolver
+import com.sirezhakrutoi.fyp.domain.WishImportEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+
+enum class MainTab { PLAN, CALC, ARCHIVE, WISHES, MORE }
+
+enum class CalcMode { CHARACTER, WEAPON }
+
+data class LoadingOverlayState(
+    val visible: Boolean = false,
+    val progress: Float = 0f,
+    val status: String = "",
+    val tip: String = "",
+)
+
+data class CalcConfigState(
+    val mode: CalcMode = CalcMode.CHARACTER,
+    val selectedCharacterId: String = "10000098", // Clorinde fallback until dataset loads
+    val selectedWeaponId: String = "11521",       // Exaiphanes Blade
+    val currentLevel: Int = 1,
+    val targetLevel: Int = 90,
+    val highCapTarget: Int = 90,                  // 90, 95, or 100
+    val currentTalents: Triple<Int, Int, Int> = Triple(1, 1, 1),
+    val targetTalents: Triple<Int, Int, Int> = Triple(1, 10, 10),
+    val useInventory: Boolean = true,
+)
+
+class FypViewModel(application: Application) : AndroidViewModel(application) {
+    private val appContext = application.applicationContext
+    val db = FypDatabase.getInstance(appContext)
+    val prefs = PreferencesRepository(appContext)
+    val syncRepo = DatasetSyncRepository(appContext)
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
+
+    private val _activeTab = MutableStateFlow(MainTab.PLAN)
+    val activeTab: StateFlow<MainTab> = _activeTab.asStateFlow()
+
+    private val _showMapOverlay = MutableStateFlow(false)
+    val showMapOverlay: StateFlow<Boolean> = _showMapOverlay.asStateFlow()
+
+    private val _showFypMenu = MutableStateFlow(false)
+    val showFypMenu: StateFlow<Boolean> = _showFypMenu.asStateFlow()
+
+    private val _showTravelerWizard = MutableStateFlow(false)
+    val showTravelerWizard: StateFlow<Boolean> = _showTravelerWizard.asStateFlow()
+
+    private val _showSettingsModal = MutableStateFlow(false)
+    val showSettingsModal: StateFlow<Boolean> = _showSettingsModal.asStateFlow()
+
+    private val _showAiSkillModal = MutableStateFlow(false)
+    val showAiSkillModal: StateFlow<Boolean> = _showAiSkillModal.asStateFlow()
+
+    private val _showGoodImportModal = MutableStateFlow(false)
+    val showGoodImportModal: StateFlow<Boolean> = _showGoodImportModal.asStateFlow()
+
+    private val _showWishImportModal = MutableStateFlow(false)
+    val showWishImportModal: StateFlow<Boolean> = _showWishImportModal.asStateFlow()
+
+    private val _pendingAuthkeyUrl = MutableStateFlow<String?>(null)
+    val pendingAuthkeyUrl: StateFlow<String?> = _pendingAuthkeyUrl.asStateFlow()
+
+    private val _lastGoodReport = MutableStateFlow<GoodImportReport?>(null)
+    val lastGoodReport: StateFlow<GoodImportReport?> = _lastGoodReport.asStateFlow()
+
+    private val _loadingOverlay = MutableStateFlow(LoadingOverlayState())
+    val loadingOverlay: StateFlow<LoadingOverlayState> = _loadingOverlay.asStateFlow()
+
+    private val _dataset = MutableStateFlow(LoadedDataset())
+    val dataset: StateFlow<LoadedDataset> = _dataset.asStateFlow()
+
+    private val _calcConfig = MutableStateFlow(CalcConfigState())
+    val calcConfig: StateFlow<CalcConfigState> = _calcConfig.asStateFlow()
+
+    private val _snackbar = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val snackbar = _snackbar.asSharedFlow()
+
+    private val _wishSyncProgress = MutableStateFlow<String?>(null)
+    val wishSyncProgress: StateFlow<String?> = _wishSyncProgress.asStateFlow()
+
+    val settings: StateFlow<AppSettings> = prefs.settingsFlow.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        AppSettings(),
+    )
+
+    val tasks: StateFlow<List<PlannerTaskWithSubtasks>> = db.plannerDao().observeTasksWithSubtasks().stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        emptyList(),
+    )
+
+    val inventoryMaterials: StateFlow<Map<String, Int>> = db.inventoryDao().observeMaterials()
+        .combine(MutableStateFlow(Unit)) { list, _ -> list.associate { it.materialId to it.count } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val accountCharacters: StateFlow<List<AccountCharacterEntity>> = db.inventoryDao().observeCharacters()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val accountWeapons: StateFlow<List<AccountWeaponEntity>> = db.inventoryDao().observeWeapons()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val accountArtifacts: StateFlow<List<AccountArtifactEntity>> = db.inventoryDao().observeArtifacts()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val travelerProfile: StateFlow<TravelerProfileEntity> = db.inventoryDao().observeTraveler()
+        .combine(MutableStateFlow(Unit)) { profile, _ -> profile ?: defaultTravelerProfile() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, defaultTravelerProfile())
+
+    val wishes: StateFlow<List<WishRecordEntity>> = db.wishDao().observeWishes()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val bannerPityStates: StateFlow<Map<String, BannerPityStateEntity>> = db.wishDao().observePityStates()
+        .combine(MutableStateFlow(Unit)) { list, _ ->
+            val map = list.associateBy { it.bannerType }.toMutableMap()
+            listOf(
+                CapturingRadianceEngine.BANNER_EVENT,
+                CapturingRadianceEngine.BANNER_WEAPON,
+                CapturingRadianceEngine.BANNER_STANDARD,
+                CapturingRadianceEngine.BANNER_CHRONICLED,
+                CapturingRadianceEngine.BANNER_NOVICE,
+            ).forEach { bt ->
+                map.putIfAbsent(bt, CapturingRadianceEngine.defaultState(bt))
+            }
+            map
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val redeemedCodes: StateFlow<Set<String>> = db.promoDao().observeRedeemed()
+        .combine(MutableStateFlow(Unit)) { list, _ -> list.map { it.code.uppercase() }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    init {
+        initializeDataset()
+    }
+
+    private fun initializeDataset() {
+        viewModelScope.launch {
+            val curSettings = prefs.getSettings()
+            val needsUnpack = syncRepo.needsInitialSeedUnpack()
+            if (needsUnpack) {
+                // Show 7-element loading screen ONLY on genuine initial seed unpack!
+                _loadingOverlay.value = LoadingOverlayState(
+                    visible = true,
+                    progress = 0.05f,
+                    status = if (curSettings.language == "ru") "Подготовка локальной базы..." else "Unpacking local dataset...",
+                    tip = "",
+                )
+            }
+            val loaded = syncRepo.loadCachedDataset { prog, stage ->
+                if (needsUnpack) {
+                    _loadingOverlay.value = _loadingOverlay.value.copy(
+                        progress = prog,
+                        status = if (curSettings.language == "ru") "Распаковка: $stage" else "Unpacking: $stage",
+                    )
+                }
+            }
+            _dataset.value = loaded
+            if (needsUnpack || curSettings.datasetVersion.isBlank()) {
+                prefs.markSeedUnpacked(loaded.manifest.dataVersion, loaded.manifest.generatedAt)
+            }
+            if (needsUnpack) {
+                _loadingOverlay.value = LoadingOverlayState(visible = false)
+            }
+            // Pick a valid character in calculator if default isn't present
+            val chars = loaded.characters(curSettings.language, curSettings.showBeta)
+            if (chars.isNotEmpty() && chars.none { it.id == _calcConfig.value.selectedCharacterId }) {
+                _calcConfig.value = _calcConfig.value.copy(selectedCharacterId = chars.first().id)
+            }
+            // Schedule resin alerts cleanly on startup if enabled
+            ResinNotificationScheduler.reschedule(
+                appContext,
+                curSettings.resinNotifyEnabled,
+                curSettings.resinAmount,
+                curSettings.resinUpdatedAtMs,
+                curSettings.language,
+            )
+        }
+    }
+
+    fun selectTab(tab: MainTab) {
+        _activeTab.value = tab
+    }
+
+    fun openMap(open: Boolean) {
+        _showMapOverlay.value = open
+    }
+
+    fun setFypMenuVisible(visible: Boolean) {
+        _showFypMenu.value = visible
+    }
+
+    fun setTravelerWizardVisible(visible: Boolean) {
+        _showTravelerWizard.value = visible
+    }
+
+    fun setSettingsVisible(visible: Boolean) {
+        _showSettingsModal.value = visible
+    }
+
+    fun setAiSkillVisible(visible: Boolean) {
+        _showAiSkillModal.value = visible
+    }
+
+    fun setGoodImportVisible(visible: Boolean) {
+        _showGoodImportModal.value = visible
+    }
+
+    fun setWishImportVisible(visible: Boolean) {
+        _showWishImportModal.value = visible
+    }
+
+    fun showMessage(msg: String) {
+        _snackbar.tryEmit(msg)
+    }
+
+    // --- Dataset Sync (shows real 7-element loading screen!) ---
+
+    fun syncDatasetFromRemote() {
+        viewModelScope.launch {
+            val s = settings.value
+            val tip = TodayDungeonResolver.dynamicDungeonLoadingTip(_dataset.value.dungeons, s.server, s.language)
+            _loadingOverlay.value = LoadingOverlayState(
+                visible = true,
+                progress = 0.05f,
+                status = if (s.language == "ru") "Загрузка базы с GitHub..." else "Syncing dataset from GitHub...",
+                tip = tip,
+            )
+            val result = syncRepo.syncFromRemote { prog, file ->
+                _loadingOverlay.value = _loadingOverlay.value.copy(
+                    progress = prog,
+                    status = if (s.language == "ru") "Обновление: $file" else "Updating: $file",
+                )
+            }
+            _loadingOverlay.value = LoadingOverlayState(visible = false)
+            result.onSuccess { updated ->
+                _dataset.value = updated
+                prefs.updateSyncMeta(updated.manifest.dataVersion, updated.manifest.generatedAt)
+                showMessage(
+                    if (s.language == "ru") "База обновлена (${updated.manifest.dataVersion})"
+                    else "Dataset updated (${updated.manifest.dataVersion})",
+                )
+            }.onFailure { err ->
+                showMessage(
+                    if (s.language == "ru") "Не удалось обновить базу: ${err.message}"
+                    else "Sync failed: ${err.message}",
+                )
+            }
+        }
+    }
+
+    fun refreshPromoCodesLive() {
+        viewModelScope.launch {
+            val lang = settings.value.language
+            syncRepo.refreshPromoCodesLive().onSuccess { codes ->
+                _dataset.value = _dataset.value.copy(promoCodes = codes)
+                showMessage(if (lang == "ru") "Промокоды обновлены: ${codes.size}" else "Promo codes refreshed: ${codes.size}")
+            }.onFailure {
+                showMessage(if (lang == "ru") "Не удалось загрузить промокоды" else "Failed to refresh promo codes")
+            }
+        }
+    }
+
+    // --- Settings & Resin ---
+
+    fun setLanguage(lang: String) = viewModelScope.launch { prefs.setLanguage(lang) }
+    fun setServer(server: String) = viewModelScope.launch { prefs.setServer(server) }
+    fun setShowBeta(show: Boolean) = viewModelScope.launch { prefs.setShowBeta(show) }
+    fun setLinkBrowserMode(mode: String) = viewModelScope.launch { prefs.setLinkBrowserMode(mode) }
+    fun setHideNoviceBanner(hide: Boolean) = viewModelScope.launch { prefs.setHideNoviceBanner(hide) }
+    fun setHideCompletedDungeons(hide: Boolean) = viewModelScope.launch { prefs.setHideCompletedDungeons(hide) }
+
+    fun setResinNotifyEnabled(enabled: Boolean) = viewModelScope.launch {
+        prefs.setResinNotifyEnabled(enabled)
+        val s = prefs.getSettings()
+        ResinNotificationScheduler.reschedule(appContext, enabled, s.resinAmount, s.resinUpdatedAtMs, s.language)
+    }
+
+    fun adjustResin(delta: Int) = viewModelScope.launch {
+        val s = settings.value
+        val now = System.currentTimeMillis()
+        val (updated, ts) = ResinCalculator.applyDelta(s.resinAmount, s.resinUpdatedAtMs, delta, now)
+        prefs.setResin(updated, ts)
+        ResinNotificationScheduler.reschedule(appContext, s.resinNotifyEnabled, updated, ts, s.language)
+    }
+
+    fun setResinExact(value: Int) = viewModelScope.launch {
+        val s = settings.value
+        val now = System.currentTimeMillis()
+        val clamped = value.coerceIn(0, ResinCalculator.MAX_RESIN)
+        prefs.setResin(clamped, now)
+        ResinNotificationScheduler.reschedule(appContext, s.resinNotifyEnabled, clamped, now, s.language)
+    }
+
+    // --- Planner CRUD, Reordering, Logical Subtask Completion & JSON Import/Export ---
+
+    fun saveTask(
+        existingTaskId: String?,
+        title: String,
+        notes: String,
+        priority: String,
+        category: String,
+        subtasksDraft: List<PlannerSubtaskEntity>,
+    ) = viewModelScope.launch {
+        val id = existingTaskId ?: UUID.randomUUID().toString()
+        val existing = tasks.value.firstOrNull { it.task.id == id }
+        val sortOrder = existing?.task?.sortOrder ?: ((tasks.value.maxOfOrNull { it.task.sortOrder } ?: -1) + 1)
+        val taskEntity = PlannerTaskEntity(
+            id = id,
+            title = title.trim(),
+            notes = notes.trim(),
+            priority = priority,
+            category = category,
+            sortOrder = sortOrder,
+            completed = existing?.task?.completed ?: false,
+            characterId = existing?.task?.characterId,
+            weaponId = existing?.task?.weaponId,
+            estimatedResin = existing?.task?.estimatedResin ?: 0,
+            createdAt = existing?.task?.createdAt ?: System.currentTimeMillis(),
+        )
+        db.plannerDao().upsertTask(taskEntity)
+        db.plannerDao().deleteSubtasksForTask(id)
+        val fixedSubs = subtasksDraft.mapIndexed { idx, s ->
+            val tgt = s.target.coerceAtLeast(1)
+            val cur = s.current.coerceIn(0, tgt)
+            s.copy(
+                id = s.id.ifBlank { UUID.randomUUID().toString() },
+                taskId = id,
+                target = tgt,
+                current = cur,
+                done = s.done || cur >= tgt,
+                sortOrder = idx,
+            )
+        }
+        if (fixedSubs.isNotEmpty()) db.plannerDao().upsertSubtasks(fixedSubs)
+    }
+
+    fun deleteTask(taskId: String) = viewModelScope.launch {
+        db.plannerDao().deleteTask(taskId)
+    }
+
+    fun toggleTaskCompleted(task: PlannerTaskEntity) = viewModelScope.launch {
+        db.plannerDao().upsertTask(task.copy(completed = !task.completed))
+    }
+
+    fun moveTaskOrder(taskId: String, moveUp: Boolean) = viewModelScope.launch {
+        val ordered = tasks.value.map { it.task }.sortedBy { it.sortOrder }.toMutableList()
+        val idx = ordered.indexOfFirst { it.id == taskId }
+        if (idx == -1) return@launch
+        val swapIdx = if (moveUp) idx - 1 else idx + 1
+        if (swapIdx !in ordered.indices) return@launch
+        val item = ordered.removeAt(idx)
+        ordered.add(swapIdx, item)
+        val updated = ordered.mapIndexed { newIdx, t -> t.copy(sortOrder = newIdx) }
+        db.plannerDao().upsertTasks(updated)
+    }
+
+    /**
+     * Logical check-off for subtasks:
+     * - Checking a quantitative subtask confirms completing current -> target (remembering previousCurrent for undo!).
+     * - Unchecking restores previousCurrent if available (or target - 1 / 0 for binary tasks).
+     */
+    fun toggleSubtaskDone(subtask: PlannerSubtaskEntity, markDone: Boolean) = viewModelScope.launch {
+        val updated = if (markDone) {
+            subtask.copy(
+                previousCurrent = if (subtask.current < subtask.target) subtask.current else subtask.previousCurrent,
+                current = subtask.target,
+                done = true,
+            )
+        } else {
+            val restored = when {
+                subtask.previousCurrent != null -> subtask.previousCurrent.coerceIn(0, subtask.target - 1)
+                subtask.target > 1 -> (subtask.target - 1).coerceAtLeast(0)
+                else -> 0
+            }
+            subtask.copy(
+                current = restored,
+                previousCurrent = null,
+                done = false,
+            )
+        }
+        db.plannerDao().upsertSubtask(updated)
+    }
+
+    fun updateSubtaskCount(subtask: PlannerSubtaskEntity, newCurrent: Int) = viewModelScope.launch {
+        val clamped = newCurrent.coerceIn(0, subtask.target)
+        db.plannerDao().upsertSubtask(
+            subtask.copy(
+                current = clamped,
+                previousCurrent = null,
+                done = clamped >= subtask.target,
+            ),
+        )
+    }
+
+    fun importPlanJson(rawJson: String) = viewModelScope.launch {
+        val lang = settings.value.language
+        val startOrder = (tasks.value.maxOfOrNull { it.task.sortOrder } ?: -1) + 1
+        PlanJsonCodec.importFromJson(rawJson, startOrder)
+            .onSuccess { pairs ->
+                for ((task, subs) in pairs) {
+                    db.plannerDao().upsertTask(task)
+                    db.plannerDao().deleteSubtasksForTask(task.id)
+                    if (subs.isNotEmpty()) db.plannerDao().upsertSubtasks(subs)
+                }
+                showMessage(
+                    if (lang == "ru") "Импортировано целей: ${pairs.size}"
+                    else "Imported ${pairs.size} goals",
+                )
+            }
+            .onFailure { err ->
+                showMessage(err.message ?: "Ошибка импорта JSON плана")
+            }
+    }
+
+    fun exportPlanJsonString(): String = PlanJsonCodec.exportToJson(tasks.value)
+
+    // --- Calculator ---
+
+    fun updateCalcConfig(transform: (CalcConfigState) -> CalcConfigState) {
+        _calcConfig.value = transform(_calcConfig.value)
+    }
+
+    fun openCharacterInCalculator(charId: String) {
+        val acc = accountCharacters.value.firstOrNull { it.characterId == charId }
+        _calcConfig.value = _calcConfig.value.copy(
+            mode = CalcMode.CHARACTER,
+            selectedCharacterId = charId,
+            currentLevel = acc?.level?.coerceIn(1, 90) ?: 1,
+            targetLevel = 90,
+            highCapTarget = 90,
+            currentTalents = if (acc != null) {
+                Triple(acc.talentAuto.coerceIn(1, 10), acc.talentSkill.coerceIn(1, 10), acc.talentBurst.coerceIn(1, 10))
+            } else {
+                Triple(1, 1, 1)
+            },
+            targetTalents = Triple(
+                maxOf(acc?.talentAuto ?: 1, 1),
+                maxOf(acc?.talentSkill ?: 1, 9),
+                maxOf(acc?.talentBurst ?: 1, 9),
+            ),
+        )
+        _activeTab.value = MainTab.CALC
+    }
+
+    fun openWeaponInCalculator(weaponId: String) {
+        val acc = accountWeapons.value.firstOrNull { it.weaponId == weaponId }
+        _calcConfig.value = _calcConfig.value.copy(
+            mode = CalcMode.WEAPON,
+            selectedWeaponId = weaponId,
+            currentLevel = acc?.level?.coerceIn(1, 90) ?: 1,
+            targetLevel = 90,
+        )
+        _activeTab.value = MainTab.CALC
+    }
+
+    fun updateMaterialStock(materialId: String, newCount: Int) = viewModelScope.launch {
+        val mat = _dataset.value.materials[materialId]
+        db.inventoryDao().upsertMaterial(
+            InventoryMaterialEntity(
+                materialId = materialId,
+                goodKey = mat?.goodKey ?: "",
+                count = newCount.coerceAtLeast(0),
+            ),
+        )
+    }
+
+    fun addCalculationToPlanner() = viewModelScope.launch {
+        val cfg = _calcConfig.value
+        val s = settings.value
+        val ds = _dataset.value
+        val inv = inventoryMaterials.value
+        val sortOrder = (tasks.value.maxOfOrNull { it.task.sortOrder } ?: -1) + 1
+
+        val pair = if (cfg.mode == CalcMode.CHARACTER) {
+            val ch = ds.characters(s.language, s.showBeta).firstOrNull { it.id == cfg.selectedCharacterId } ?: return@launch
+            val res = ResourceCalculatorEngine.calculateCharacter(
+                character = ch,
+                currentLevel = cfg.currentLevel,
+                targetLevel = cfg.targetLevel,
+                highCapTarget = cfg.highCapTarget,
+                currentTalents = cfg.currentTalents,
+                targetTalents = cfg.targetTalents,
+                inventory = inv,
+                materialsCatalog = ds.materials,
+                useInventory = cfg.useInventory,
+                lang = s.language,
+            )
+            ResourceCalculatorEngine.toPlannerGoal(res, "characters", ch.id, null, sortOrder, s.language)
+        } else {
+            val w = ds.weapons(s.language, s.showBeta).firstOrNull { it.id == cfg.selectedWeaponId } ?: return@launch
+            val res = ResourceCalculatorEngine.calculateWeapon(
+                weapon = w,
+                currentLevel = cfg.currentLevel,
+                targetLevel = cfg.targetLevel,
+                inventory = inv,
+                materialsCatalog = ds.materials,
+                useInventory = cfg.useInventory,
+                lang = s.language,
+            )
+            ResourceCalculatorEngine.toPlannerGoal(res, "weapons", null, w.id, sortOrder, s.language)
+        }
+
+        db.plannerDao().upsertTask(pair.first)
+        if (pair.second.isNotEmpty()) db.plannerDao().upsertSubtasks(pair.second)
+        showMessage(
+            if (s.language == "ru") "Цель добавлена в планировщик"
+            else "Goal added to Planner",
+        )
+        _activeTab.value = MainTab.PLAN
+    }
+
+    // --- GOOD Import & Traveler Setup Wizard ---
+
+    fun importGoodJson(rawJson: String) = viewModelScope.launch {
+        val ds = _dataset.value
+        val lang = settings.value.language
+        val res = withContext(Dispatchers.Default) {
+            GoodImportEngine.parse(
+                rawJson = rawJson,
+                charactersCatalog = ds.charactersEn.ifEmpty { ds.charactersRu },
+                weaponsCatalog = ds.weaponsEn.ifEmpty { ds.weaponsRu },
+                materialsCatalog = ds.materials,
+            )
+        }
+        res.onSuccess { outcome ->
+            if (outcome.materials.isNotEmpty()) {
+                db.inventoryDao().clearMaterials()
+                db.inventoryDao().upsertMaterials(outcome.materials)
+            }
+            if (outcome.characters.isNotEmpty()) {
+                db.inventoryDao().clearCharacters()
+                db.inventoryDao().upsertCharacters(outcome.characters)
+            }
+            if (outcome.weapons.isNotEmpty()) {
+                db.inventoryDao().clearWeapons()
+                db.inventoryDao().upsertWeapons(outcome.weapons)
+            }
+            if (outcome.artifacts.isNotEmpty()) {
+                db.inventoryDao().clearArtifacts()
+                db.inventoryDao().upsertArtifacts(outcome.artifacts)
+            }
+            _lastGoodReport.value = outcome.report
+            showMessage(
+                if (lang == "ru") {
+                    "GOOD импортирован: ${outcome.report.materialsImported} мат., ${outcome.report.charactersImported} перс., ${outcome.report.weaponsImported} оруж., ${outcome.report.artifactsImported} арт."
+                } else {
+                    "GOOD imported: ${outcome.report.materialsImported} mats, ${outcome.report.charactersImported} chars, ${outcome.report.weaponsImported} weapons, ${outcome.report.artifactsImported} artifacts"
+                },
+            )
+            if (outcome.report.travelerMissing) {
+                // Auto-prompt Traveler Wizard when Traveler missing (e.g. Inventory Kamera Cyrillic name bug)
+                _showGoodImportModal.value = false
+                _showTravelerWizard.value = true
+            }
+        }.onFailure { err ->
+            showMessage(err.message ?: "Ошибка импорта GOOD")
+        }
+    }
+
+    fun saveTravelerProfile(profile: TravelerProfileEntity) = viewModelScope.launch {
+        db.inventoryDao().upsertTraveler(profile)
+        // Also mirror Traveler element builds into account_characters so Calculator auto-fills them!
+        val builds = decodeTravelerBuilds(profile.elementBuildsJson)
+        val prefix = if (profile.twin == "lumine") "10000007" else "10000005"
+        val entries = builds.map { b ->
+            AccountCharacterEntity(
+                characterId = "$prefix-${b.element}",
+                goodKey = "Traveler${b.element.replaceFirstChar { it.uppercase() }}",
+                level = profile.level.coerceIn(1, 90),
+                ascension = profile.ascension.coerceIn(0, 6),
+                constellation = b.constellation.coerceIn(0, 6),
+                talentAuto = b.talentAuto.coerceIn(1, 10),
+                talentSkill = b.talentSkill.coerceIn(1, 10),
+                talentBurst = b.talentBurst.coerceIn(1, 10),
+            )
+        }
+        db.inventoryDao().upsertCharacters(entries)
+        _showTravelerWizard.value = false
+        showMessage(if (settings.value.language == "ru") "Профиль Путешественника сохранён" else "Traveler profile saved")
+    }
+
+    fun decodeTravelerBuilds(rawJson: String): List<TravelerElementBuild> {
+        val parsed = runCatching {
+            json.decodeFromString(ListSerializer(TravelerElementBuild.serializer()), rawJson)
+        }.getOrDefault(emptyList())
+        val byEl = parsed.associateBy { it.element }
+        val allElements = listOf("anemo", "geo", "electro", "dendro", "hydro", "pyro", "cryo")
+        return allElements.map { el ->
+            byEl[el] ?: TravelerElementBuild(element = el, constellation = 6, talentAuto = 1, talentSkill = 6, talentBurst = 6)
+        }
+    }
+
+    fun encodeTravelerBuilds(builds: List<TravelerElementBuild>): String =
+        json.encodeToString(ListSerializer(TravelerElementBuild.serializer()), builds)
+
+    private fun defaultTravelerProfile(): TravelerProfileEntity {
+        val defaultBuilds = listOf("anemo", "geo", "electro", "dendro", "hydro", "pyro", "cryo").map { el ->
+            TravelerElementBuild(element = el, constellation = 6, talentAuto = 1, talentSkill = 6, talentBurst = 6)
+        }
+        return TravelerProfileEntity(
+            id = 1,
+            twin = "aether",
+            customName = "Путешественник",
+            level = 90,
+            ascension = 6,
+            weaponId = "11521", // Exaiphanes Blade ("Клинок озарения") default!
+            weaponLevel = 90,
+            weaponRefinement = 5,
+            elementBuildsJson = encodeTravelerBuilds(defaultBuilds),
+        )
+    }
+
+    // --- Wishes & Capturing Radiance ---
+
+    private fun standard5StarNamesLower(): Set<String> {
+        val ds = _dataset.value
+        val stdIds = ds.config.standard5StarIds.toSet()
+        val names = mutableSetOf(
+            "jean", "diluc", "qiqi", "mona", "keqing", "tighnari", "dehya", "yumemizuki mizuki", "mizuki",
+            "джинн", "дилюк", "ци ци", "мона", "кэ цин", "тигнари", "дэхья", "мидзуки", "юмэмидзуки мидзуки",
+        )
+        ds.charactersRu.filter { it.id in stdIds || it.isStandard }.forEach { names.add(it.name.lowercase()) }
+        ds.charactersEn.filter { it.id in stdIds || it.isStandard }.forEach { names.add(it.name.lowercase()) }
+        return names
+    }
+
+    fun addManualWishPulls(bannerType: String, count: Int) = viewModelScope.launch {
+        val current = bannerPityStates.value[bannerType] ?: CapturingRadianceEngine.defaultState(bannerType)
+        db.wishDao().upsertPityState(CapturingRadianceEngine.addManualPulls(current, count))
+    }
+
+    fun setManualPity(bannerType: String, newPity5: Int, newPity4: Int) = viewModelScope.launch {
+        val current = bannerPityStates.value[bannerType] ?: CapturingRadianceEngine.defaultState(bannerType)
+        val cap = CapturingRadianceEngine.hardPityFor(bannerType)
+        db.wishDao().upsertPityState(
+            current.copy(
+                pity5 = newPity5.coerceIn(0, cap),
+                pity4 = newPity4.coerceIn(0, 10),
+            ),
+        )
+    }
+
+    fun toggleBannerStatus(bannerType: String) = viewModelScope.launch {
+        val current = bannerPityStates.value[bannerType] ?: CapturingRadianceEngine.defaultState(bannerType)
+        val next = CapturingRadianceEngine.toggleStatus(current)
+        if (next == current && bannerType == CapturingRadianceEngine.BANNER_EVENT && current.radianceCounter >= 3 && !current.guaranteed) {
+            showMessage(
+                if (settings.value.language == "ru") "Счётчик Сияния 3/3 — следующее 5★ гарантированно Пленительное сияние"
+                else "Radiance 3/3 — next 5★ is guaranteed Capturing Radiance",
+            )
+            return@launch
+        }
+        db.wishDao().upsertPityState(next)
+    }
+
+    fun setManualRadianceCounter(newVal: Int) = viewModelScope.launch {
+        val current = bannerPityStates.value[CapturingRadianceEngine.BANNER_EVENT]
+            ?: CapturingRadianceEngine.defaultState(CapturingRadianceEngine.BANNER_EVENT)
+        db.wishDao().upsertPityState(CapturingRadianceEngine.setManualRadianceCounter(current, newVal))
+    }
+
+    fun recordManualFiveStar(
+        bannerType: String,
+        outcome: FiveStarOutcome,
+        itemName: String,
+    ) = viewModelScope.launch {
+        val current = bannerPityStates.value[bannerType] ?: CapturingRadianceEngine.defaultState(bannerType)
+        val pityAtDrop = (current.pity5 + 1).coerceIn(1, CapturingRadianceEngine.hardPityFor(bannerType))
+        val updatedState = runCatching {
+            CapturingRadianceEngine.applyFiveStarOutcome(current, outcome)
+        }.getOrElse { err ->
+            showMessage(err.message ?: "Недопустимый исход")
+            return@launch
+        }
+        val nowStr = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+            .withZone(ZoneOffset.UTC)
+            .format(Instant.now())
+        val fallbackName = when (outcome) {
+            FiveStarOutcome.CAPTURING_RADIANCE -> if (settings.value.language == "ru") "Ивентовый 5★ (Сияние)" else "Featured 5★ (Radiance)"
+            FiveStarOutcome.LOSE_50_50 -> if (settings.value.language == "ru") "Стандартный 5★" else "Standard 5★"
+            FiveStarOutcome.FATE_POINT_LOSE -> if (settings.value.language == "ru") "Другой 5★" else "Off-path 5★"
+            else -> if (settings.value.language == "ru") "Целевой 5★" else "Featured 5★"
+        }
+        val record = WishRecordEntity(
+            id = "manual_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}",
+            bannerType = bannerType,
+            gachaType = bannerType,
+            itemName = itemName.trim().ifBlank { fallbackName },
+            itemType = if (bannerType == CapturingRadianceEngine.BANNER_WEAPON) "Weapon" else "Character",
+            rarity = 5,
+            time = nowStr,
+            pity = pityAtDrop,
+            outcome = outcome.code,
+            manual = true,
+        )
+        db.wishDao().upsertWish(record)
+        db.wishDao().upsertPityState(updatedState)
+    }
+
+    fun importWishesFromAuthkey(authkeyUrl: String) = viewModelScope.launch {
+        val lang = settings.value.language
+        _wishSyncProgress.value = if (lang == "ru") "Подключение к истории молитв..." else "Connecting..."
+        val existing = db.wishDao().getAllWishesChronological()
+        val result = WishImportEngine.fetchFromAuthkeyUrl(
+            rawUrl = authkeyUrl,
+            existingRecords = existing,
+            standard5StarNamesLower = standard5StarNamesLower(),
+            onProgress = { msg -> _wishSyncProgress.value = msg },
+        )
+        _wishSyncProgress.value = null
+        _pendingAuthkeyUrl.value = null // Immediately drop temporary authkey from RAM!
+        result.onSuccess { res ->
+            db.wishDao().upsertWishes(res.mergedRecords)
+            db.wishDao().upsertPityStates(res.updatedStates)
+            _showWishImportModal.value = false
+            showMessage(
+                if (lang == "ru") "Загружено новых круток: ${res.newAddedCount}"
+                else "Imported ${res.newAddedCount} new pulls",
+            )
+        }.onFailure { err ->
+            showMessage(err.message ?: "Ошибка загрузки круток")
+        }
+    }
+
+    fun importWishesFromJson(rawJson: String) = viewModelScope.launch {
+        val lang = settings.value.language
+        val existing = db.wishDao().getAllWishesChronological()
+        val result = withContext(Dispatchers.Default) {
+            WishImportEngine.importFromJson(rawJson, existing, standard5StarNamesLower())
+        }
+        result.onSuccess { res ->
+            db.wishDao().upsertWishes(res.mergedRecords)
+            db.wishDao().upsertPityStates(res.updatedStates)
+            _showWishImportModal.value = false
+            showMessage(
+                if (lang == "ru") "Импорт ${res.sourceLabel}: +${res.newAddedCount} круток"
+                else "${res.sourceLabel} imported: +${res.newAddedCount} pulls",
+            )
+        }.onFailure { err ->
+            showMessage(err.message ?: "Ошибка импорта истории молитв")
+        }
+    }
+
+    fun exportWishesUigf(): String = WishImportEngine.exportUigfV4(wishes.value, lang = settings.value.language)
+    fun exportWishesPaimonMoe(): String = WishImportEngine.exportPaimonMoeJson(wishes.value, bannerPityStates.value)
+
+    // --- Promo Codes ---
+
+    fun togglePromoRedeemed(code: String) = viewModelScope.launch {
+        val upper = code.trim().uppercase()
+        if (upper in redeemedCodes.value) {
+            db.promoDao().unmarkRedeemed(upper)
+        } else {
+            db.promoDao().markRedeemed(RedeemedCodeEntity(upper))
+        }
+    }
+
+    fun markPromoRedeemed(code: String) = viewModelScope.launch {
+        db.promoDao().markRedeemed(RedeemedCodeEntity(code.trim().uppercase()))
+    }
+
+    // --- Full Unified Local Backup (single .json, strictly NO authkey / cookies!) ---
+
+    suspend fun buildFullBackupJson(): String = withContext(Dispatchers.IO) {
+        val allTasks = db.plannerDao().getAllTasksWithSubtasks()
+        val payload = FullBackupPayload(
+            settings = prefs.getSettings(),
+            tasks = allTasks.map { it.task },
+            subtasks = allTasks.flatMap { it.subtasks },
+            inventoryMaterials = db.inventoryDao().getAllMaterials(),
+            accountCharacters = db.inventoryDao().getAllCharacters(),
+            accountWeapons = db.inventoryDao().getAllWeapons(),
+            accountArtifacts = db.inventoryDao().getAllArtifacts(),
+            travelerProfile = db.inventoryDao().getTraveler(),
+            wishes = db.wishDao().getAllWishesChronological(),
+            bannerPityStates = db.wishDao().getAllPityStates(),
+            redeemedCodes = db.promoDao().getAllRedeemed(),
+        )
+        FullBackupCodec.encode(payload)
+    }
+
+    fun restoreFullBackupJson(rawJson: String) = viewModelScope.launch {
+        val lang = settings.value.language
+        FullBackupCodec.decode(rawJson).onSuccess { payload ->
+            withContext(Dispatchers.IO) {
+                prefs.restoreFromBackup(payload.settings)
+                db.plannerDao().clearTasks()
+                if (payload.tasks.isNotEmpty()) db.plannerDao().upsertTasks(payload.tasks)
+                if (payload.subtasks.isNotEmpty()) db.plannerDao().upsertSubtasks(payload.subtasks)
+
+                db.inventoryDao().clearMaterials()
+                if (payload.inventoryMaterials.isNotEmpty()) db.inventoryDao().upsertMaterials(payload.inventoryMaterials)
+                db.inventoryDao().clearCharacters()
+                if (payload.accountCharacters.isNotEmpty()) db.inventoryDao().upsertCharacters(payload.accountCharacters)
+                db.inventoryDao().clearWeapons()
+                if (payload.accountWeapons.isNotEmpty()) db.inventoryDao().upsertWeapons(payload.accountWeapons)
+                db.inventoryDao().clearArtifacts()
+                if (payload.accountArtifacts.isNotEmpty()) db.inventoryDao().upsertArtifacts(payload.accountArtifacts)
+                payload.travelerProfile?.let { db.inventoryDao().upsertTraveler(it) }
+
+                db.wishDao().clearWishes()
+                if (payload.wishes.isNotEmpty()) db.wishDao().upsertWishes(payload.wishes)
+                db.wishDao().clearPityStates()
+                if (payload.bannerPityStates.isNotEmpty()) db.wishDao().upsertPityStates(payload.bannerPityStates)
+
+                db.promoDao().clearRedeemed()
+                payload.redeemedCodes.forEach { db.promoDao().markRedeemed(it) }
+            }
+            ResinNotificationScheduler.reschedule(
+                appContext,
+                payload.settings.resinNotifyEnabled,
+                payload.settings.resinAmount,
+                payload.settings.resinUpdatedAtMs,
+                payload.settings.language,
+            )
+            showMessage(
+                if (lang == "ru") "Бэкап восстановлен (${payload.tasks.size} целей, ${payload.wishes.size} круток)"
+                else "Backup restored (${payload.tasks.size} goals, ${payload.wishes.size} pulls)",
+            )
+        }.onFailure { err ->
+            showMessage(err.message ?: "Не удалось прочитать бэкап")
+        }
+    }
+
+    // --- Android Share Intent / File Routing ---
+
+    fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action
+        if (action == Intent.ACTION_SEND) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            if (!sharedText.isNullOrBlank()) {
+                routeSharedText(sharedText)
+                return
+            }
+            @Suppress("DEPRECATION")
+            val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            if (streamUri != null) {
+                readUriAndRouteJson(streamUri)
+            }
+        } else if (action == Intent.ACTION_VIEW) {
+            intent.data?.let { readUriAndRouteJson(it) }
+        }
+    }
+
+    fun checkClipboardForAuthkey(): String? {
+        val text = ExternalLinksHelper.readClipboardText(appContext)
+        return WishImportEngine.extractAuthkeyUrl(text)
+    }
+
+    private fun routeSharedText(text: String) {
+        val authUrl = WishImportEngine.extractAuthkeyUrl(text)
+        if (authUrl != null) {
+            _pendingAuthkeyUrl.value = authUrl
+            _activeTab.value = MainTab.WISHES
+            _showWishImportModal.value = true
+            return
+        }
+        routeRawJson(text)
+    }
+
+    private fun readUriAndRouteJson(uri: Uri) = viewModelScope.launch {
+        val raw = withContext(Dispatchers.IO) {
+            runCatching {
+                appContext.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull()
+        }
+        if (!raw.isNullOrBlank()) {
+            routeRawJson(raw)
+        }
+    }
+
+    private fun routeRawJson(raw: String) {
+        when {
+            raw.contains("\"fyp-backup-v1\"") -> restoreFullBackupJson(raw)
+            raw.contains("\"fyp-plan-v1\"") -> {
+                _activeTab.value = MainTab.PLAN
+                importPlanJson(raw)
+            }
+            raw.contains("\"GOOD\"") || raw.contains("\"artifacts\"") -> {
+                _activeTab.value = MainTab.CALC
+                importGoodJson(raw)
+            }
+            raw.contains("\"hk4e\"") || raw.contains("\"wish-counter-") || raw.contains("\"uigf_gacha_type\"") -> {
+                _activeTab.value = MainTab.WISHES
+                importWishesFromJson(raw)
+            }
+            else -> showMessage("Не удалось определить тип JSON-файла")
+        }
+    }
+}

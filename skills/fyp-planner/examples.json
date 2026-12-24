@@ -1,0 +1,122 @@
+[
+  {
+    "name": "Character build + weekly content (RU)",
+    "plan": {
+      "format": "fyp-plan-v1",
+      "exportedAt": "2026-12-24T12:00:00Z",
+      "tasks": [
+        {
+          "id": "clorinde-90-1-10-10",
+          "title": "Прокачать Клоринду до 90 ур. (1/10/10)",
+          "notes": "Данж талантов Справедливости: Вт / Пт / Вс. Сет: Фрагмент гармонической фантазии.",
+          "priority": "P1",
+          "category": "characters",
+          "sortOrder": 0,
+          "completed": false,
+          "characterId": "10000098",
+          "estimatedResin": 1420,
+          "subtasks": [
+            {
+              "title": "Философия о «Справедливости»",
+              "current": 14,
+              "target": 76,
+              "done": false,
+              "materialId": "104343",
+              "dungeonDays": [2, 5, 7]
+            },
+            {
+              "title": "Рог фонтмера",
+              "current": 26,
+              "target": 46,
+              "done": false,
+              "materialId": "113053"
+            },
+            {
+              "title": "Светящаяся звезда",
+              "current": 90,
+              "target": 168,
+              "done": false,
+              "materialId": "101237"
+            },
+            {
+              "title": "Вечный янтарь (Апеп)",
+              "current": 6,
+              "target": 12,
+              "done": false,
+              "materialId": "113048"
+            }
+          ]
+        },
+        {
+          "id": "abyss-reset-cycle",
+          "title": "Закрыть Витую Бездну 12 этаж на 36★",
+          "priority": "P2",
+          "category": "content",
+          "sortOrder": 1,
+          "completed": false,
+          "subtasks": [
+            {
+              "title": "Подобрать 2 отряда под текущие резисты",
+              "current": 0,
+              "target": 1,
+              "done": false
+            },
+            {
+              "title": "Пройти 9–12 этажи",
+              "current": 0,
+              "target": 4,
+              "done": false
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "Mixed Genshin + personal tasks (RU/EN)",
+    "plan": {
+      "format": "fyp-plan-v1",
+      "tasks": [
+        {
+          "title": "Дофармить сет «Охотник Сумеречного двора» для Нёвиллета",
+          "notes": "Цель: HP% часы, Гидро/HP кубок, Крит. урон корона, ВЭ 120%+",
+          "priority": "P2",
+          "category": "artifacts",
+          "sortOrder": 0,
+          "completed": false,
+          "characterId": "10000087",
+          "estimatedResin": 800,
+          "subtasks": [
+            {
+              "title": "Заходы в данж артефактов (густая смола)",
+              "current": 5,
+              "target": 20,
+              "done": false
+            }
+          ]
+        },
+        {
+          "title": "Оплатить интернет и разобрать почту",
+          "priority": "P3",
+          "category": "personal",
+          "sortOrder": 1,
+          "completed": false,
+          "subtasks": [
+            {
+              "title": "Оплатить домашний интернет",
+              "current": 0,
+              "target": 1,
+              "done": false
+            },
+            {
+              "title": "Ответить на важные письма",
+              "current": 0,
+              "target": 1,
+              "done": false
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.FYP" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/fyp_canvas</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <color name="fyp_canvas">#1C1D22</color>
+</resources>

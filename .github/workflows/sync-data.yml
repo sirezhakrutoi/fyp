@@ -1,0 +1,54 @@
+name: Sync FYP Dataset to data branch
+
+on:
+  schedule:
+    - cron: "0 4,16 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-data:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pipeline dependencies
+        run: pip install -r scripts/requirements.txt
+
+      - name: Run live sync and verification
+        run: python3 scripts/sync_data.py --out-dir /tmp/fyp-generated --verify
+
+      - name: Create or update orphan data branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin data >/dev/null 2>&1; then
+            git fetch origin data
+            git checkout -B data origin/data
+          else
+            git checkout --orphan data
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          rm -rf generated
+          mkdir -p generated
+          cp -r /tmp/fyp-generated/* generated/
+
+          git add -f generated/
+          if git diff --cached --quiet; then
+            echo "No dataset changes to publish."
+          else
+            git commit -m "chore(data): sync dataset $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            git push -u origin data
+          fi

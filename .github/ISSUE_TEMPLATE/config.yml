@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Релизы APK (скачать последнюю версию FYP)
+    url: https://github.com/sirezhakrutoi/fyp/releases
+    about: Скачайте актуальную подписанную сборку FYP (.apk) для Android

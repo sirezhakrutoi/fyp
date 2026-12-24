@@ -1,0 +1,56 @@
+# FYP (ИНП) — .gitignore
+
+# Private agent rules & local third-party skills (NEVER commit)
+GEMINI.md
+.agents/
+
+# Signing keystores, credentials & secrets (NEVER commit)
+*.jks
+*.keystore
+*.p12
+keystore.properties
+local.properties
+*.env
+.env*
+authkey*.txt
+
+# User exports & local backups (NEVER commit)
+*good*.json
+*backup*.json
+*paimon*.json
+*uigf*.json
+cookies*.txt
+
+# Android / Gradle / Kotlin build artifacts
+.gradle/
+**/build/
+android/.gradle/
+android/build/
+android/app/build/
+android/captures/
+android/.cxx/
+android/.externalNativeBuild/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.hprof
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Python cache & temporary generated staging
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+data/generated/
+tmp/

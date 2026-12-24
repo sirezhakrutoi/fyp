@@ -1,0 +1,86 @@
+name: Build & Release FYP Android APK
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Validate AI Skill examples against JSON schema
+        run: |
+          python3 -m pip install -q jsonschema
+          python3 -c "
+          import json, jsonschema
+          schema = json.load(open('skills/fyp-planner/schema.json', encoding='utf-8'))
+          examples = json.load(open('skills/fyp-planner/examples.json', encoding='utf-8'))
+          for ex in examples:
+              jsonschema.validate(ex['plan'], schema)
+          print(f'Validated {len(examples)} AI skill plan examples successfully.')
+          "
+
+      - name: Run Android Unit Tests
+        working-directory: android
+        run: ./gradlew testDebugUnitTest
+
+      - name: Decode Release Keystore (if secrets configured)
+        id: keystore
+        if: ${{ secrets.FYP_KEYSTORE_BASE64 != '' }}
+        env:
+          FYP_KEYSTORE_BASE64: ${{ secrets.FYP_KEYSTORE_BASE64 }}
+          FYP_KEYSTORE_PASSWORD: ${{ secrets.FYP_KEYSTORE_PASSWORD }}
+          FYP_KEY_ALIAS: ${{ secrets.FYP_KEY_ALIAS }}
+          FYP_KEY_PASSWORD: ${{ secrets.FYP_KEY_PASSWORD }}
+        run: |
+          echo "$FYP_KEYSTORE_BASE64" | base64 -d > android/app/fyp-release.jks
+          cat <<EOF > android/keystore.properties
+          storeFile=fyp-release.jks
+          storePassword=$FYP_KEYSTORE_PASSWORD
+          keyAlias=$FYP_KEY_ALIAS
+          keyPassword=$FYP_KEY_PASSWORD
+          EOF
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build Debug & Release APK
+        working-directory: android
+        run: ./gradlew assembleDebug assembleRelease
+
+      - name: Rename Release APK
+        run: |
+          VERSION="${GITHUB_REF_NAME:-v1.0.0}"
+          APK_SRC=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
+          mkdir -p dist
+          cp "$APK_SRC" "dist/FYP-${VERSION}.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fyp-release-apk
+          path: dist/*.apk
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
+          generate_release_notes: true

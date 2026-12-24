@@ -1,0 +1,58 @@
+name: Сообщить о баге / Bug Report
+description: Опишите ошибку в FYP (ИНП) — не прикрепляйте authkey, куки или личные бэкапы.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за репорт! Пожалуйста, **не вставляйте** сюда ссылки `getGachaLog` с `authkey`, куки HoYoLAB или полные пользовательские бэкапы.
+  - type: input
+    id: app_version
+    attributes:
+      label: Версия FYP
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: android_version
+    attributes:
+      label: Версия Android
+      placeholder: "Android 15 (API 35)"
+    validations:
+      required: true
+  - type: input
+    id: device_model
+    attributes:
+      label: Модель устройства
+      placeholder: "Pixel 8 / Samsung S24 / ..."
+    validations:
+      required: false
+  - type: dropdown
+    id: section
+    attributes:
+      label: Раздел приложения
+      options:
+        - План (ИНП)
+        - Расчёт (Калькулятор)
+        - Архив (Скиллсет / KQM / Боссы)
+        - Крутки
+        - Ещё / Карта / Промокоды / Настройки
+        - Импорт GOOD / Мастер ГГ
+        - Бэкап / Синхронизация базы
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Что пошло не так?
+      description: Опишите шаги для воспроизведения и ожидаемый результат.
+    validations:
+      required: true
+  - type: textarea
+    id: unmapped_keys
+    attributes:
+      label: Нераспознанные ключи GOOD / детали (опционально)
+      description: Если ошибка связана с GOOD или конкретным персонажем/оружием, вставьте только имена ключей (без личных данных).
+    validations:
+      required: false

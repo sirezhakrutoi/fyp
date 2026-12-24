@@ -1,0 +1,19 @@
+name: Предложить идею / Feature Request
+description: Предложите улучшение или новую фичу для FYP (ИНП).
+title: "[Idea]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Суть идеи
+      description: Что именно вы хотите улучшить или добавить в FYP?
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Сценарий использования
+      description: Какую задачу в игре или планировании это решает?
+    validations:
+      required: false

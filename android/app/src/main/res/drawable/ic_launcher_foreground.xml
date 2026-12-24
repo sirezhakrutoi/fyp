@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle diamond emblem in muted gold -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,24 L84,54 L54,84 L24,54 Z"
+        android:strokeWidth="2.5"
+        android:strokeColor="#D3BE94" />
+    <!-- Four-point geometric compass star in warm parchment -->
+    <path
+        android:fillColor="#E2DCD0"
+        android:pathData="M54,32 L58.5,49.5 L76,54 L58.5,58.5 L54,76 L49.5,58.5 L32,54 L49.5,49.5 Z" />
+    <path
+        android:fillColor="#343B4A"
+        android:pathData="M54,48 L60,54 L54,60 L48,54 Z" />
+</vector>
