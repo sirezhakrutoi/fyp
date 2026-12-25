@@ -1,21 +1,34 @@
 package com.sirezhakrutoi.fyp.domain
 
 import com.sirezhakrutoi.fyp.data.local.PlannerSubtaskEntity
+import com.sirezhakrutoi.fyp.data.local.PlannerTaskEntity
 import com.sirezhakrutoi.fyp.data.model.AscensionStage
 import com.sirezhakrutoi.fyp.data.model.CharacterRecord
 import com.sirezhakrutoi.fyp.data.model.MaterialRecord
 import com.sirezhakrutoi.fyp.data.model.TalentLevelCost
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ResourceCalculatorEngineTest {
 
     private val catalog = mapOf(
+        "202" to MaterialRecord("202", "Mora", "Мора", "Mora", 3, "currency"),
+        "104003" to MaterialRecord("104003", "HerosWit", "Опыт героя", "Hero's Wit", 4, "exp"),
+        "104002" to MaterialRecord("104002", "AdventurersExperience", "Опыт искателя", "Adventurer's Exp", 3, "exp"),
+        "104013" to MaterialRecord("104013", "MysticOre", "Волшебная руда", "Mystic Ore", 3, "weapon_exp"),
         "104341" to MaterialRecord("104341", "TeachingsOfJustice", "Учения", "Teachings", 2, "book", craftFromId = null, days = listOf(2, 5, 7)),
         "104342" to MaterialRecord("104342", "GuideToJustice", "Указания", "Guide", 3, "book", craftFromId = "104341", days = listOf(2, 5, 7)),
         "104343" to MaterialRecord("104343", "PhilosophiesOfJustice", "Философия", "Philosophies", 4, "book", craftFromId = "104342", days = listOf(2, 5, 7)),
+        "104161" to MaterialRecord("104161", "ShivadaSliver", "Осколок", "Sliver", 2, "gem"),
+        "104162" to MaterialRecord("104162", "ShivadaFragment", "Фрагмент", "Fragment", 3, "gem", craftFromId = "104161"),
+        "104163" to MaterialRecord("104163", "ShivadaChunk", "Кусок", "Chunk", 4, "gem", craftFromId = "104162"),
+        "104164" to MaterialRecord("104164", "ShivadaGemstone", "Драгоценный", "Gemstone", 5, "gem", craftFromId = "104163"),
+        "113093" to MaterialRecord("113093", "WorldBossMat", "Мировой босс", "World Boss Mat", 4, "boss"),
+        "113095" to MaterialRecord("113095", "WeeklyBossMat", "Венец сияющей иллюзии", "Weekly Boss Mat", 5, "weekly"),
+        "101273" to MaterialRecord("101273", "LocalSpecialty", "Полынь альвов", "Local Specialty", 1, "local"),
     )
 
     @Test
@@ -104,7 +117,7 @@ class ResourceCalculatorEngineTest {
     }
 
     @Test
-    fun `character calculator supports 90 95 100 Masterless Stella Fortuna and individual 3 talents`() {
+    fun `character calculator includes Mora subtask in toPlannerGoal and supports 90 95 100 Masterless Stella Fortuna`() {
         val ch = CharacterRecord(
             id = "10000098",
             name = "Clorinde",
@@ -132,11 +145,109 @@ class ResourceCalculatorEngineTest {
         assertEquals(0, res90.masterlessStellaFortuna)
         assertEquals(1, res95.masterlessStellaFortuna)
         assertEquals(3, res100.masterlessStellaFortuna)
+        assertTrue(res100.totalMora > 0)
         assertTrue(res100.estimatedResin > 0)
 
-        val (task, subs) = ResourceCalculatorEngine.toPlannerGoal(res100, "characters", ch.id, null, 0, "ru")
+        val (task, subs) = ResourceCalculatorEngine.toPlannerGoal(res100, "characters", ch.id, null, 0, "ru", sourceGroup = "character")
         assertTrue(task.title.contains("100"))
         assertFalse("Notes must not duplicate resin line", task.notes.contains("Оценка смолы"))
         assertTrue(subs.any { it.materialId == ResourceCalculatorEngine.MASTERLESS_FORTUNA_ID && it.target == 3 })
+        assertTrue("Mora subtask must be added automatically", subs.any { it.materialId == ResourceCalculatorEngine.MORA_ID && it.target == res100.totalMora })
+        assertTrue(subs.all { it.sourceGroup == "character" })
+    }
+
+    @Test
+    fun `dynamic remaining resin recomputes from real progress, 3-to-1 alchemy, and excludes collected-this-week weekly boss`() {
+        val weekKey = "EU:2026-12-21"
+        val task = PlannerTaskEntity(
+            id = "anastasya",
+            title = "Прокачать Анастасия (1→90, 1/9/9)",
+            category = "characters",
+            characterId = "10000149",
+            estimatedResin = 4800, // stale static resin from initial creation!
+        )
+        val subs = listOf(
+            // Gems covered 100% by 3:1 alchemy surplus!
+            PlannerSubtaskEntity("g1", "anastasya", "Осколок", current = 97, target = 1, done = true, materialId = "104161"),
+            PlannerSubtaskEntity("g2", "anastasya", "Фрагмент", current = 77, target = 9, done = true, materialId = "104162"),
+            PlannerSubtaskEntity("g3", "anastasya", "Кусок", current = 6, target = 9, done = false, materialId = "104163"),
+            PlannerSubtaskEntity("g4", "anastasya", "Драгоценный", current = 0, target = 6, done = false, materialId = "104164"),
+            // World boss already complete (49/46)
+            PlannerSubtaskEntity("wb", "anastasya", "Мировой босс", current = 49, target = 46, done = true, materialId = "113093"),
+            // Books: 51/6 + 86/42 -> crafts 19 gold -> 29/44 -> only 15 gold left (320 resin)
+            PlannerSubtaskEntity("b1", "anastasya", "Учения", current = 51, target = 6, done = true, materialId = "104341"),
+            PlannerSubtaskEntity("b2", "anastasya", "Указания", current = 86, target = 42, done = true, materialId = "104342"),
+            PlannerSubtaskEntity("b3", "anastasya", "Философия", current = 10, target = 44, done = false, materialId = "104343"),
+            // Weekly boss: 2/8 (6 left = 90 resin)
+            PlannerSubtaskEntity("wk", "anastasya", "Венец", current = 2, target = 8, done = false, materialId = "113095"),
+            // Local specialty (resinless!)
+            PlannerSubtaskEntity("loc", "anastasya", "Полынь", current = 0, target = 168, done = false, materialId = "101273"),
+            // EXP done
+            PlannerSubtaskEntity("exp", "anastasya", "Опыт героя", current = 421, target = 418, done = true, materialId = "104003"),
+        )
+
+        val live = ResourceCalculatorEngine.computeRemainingGoalResin(task, subs, emptyMap(), catalog, weekKey, "ru")
+        // Must be ~410 resin (320 books + 90 weekly), NOT stale 4800!
+        assertEquals(410, live.totalRemainingResin)
+        assertEquals(410, live.actionableNowResin)
+        assertTrue(live.hasPendingActionableResinItems)
+        assertTrue(live.hasPendingResinlessItems)
+        assertFalse(live.onlyWeeklyLockedRemains)
+
+        // Mark weekly boss collected this week -> actionableNowResin drops by 90 (to 320)!
+        val withWeeklyDone = subs.map { if (it.id == "wk") it.copy(weeklyCollectedWeekKey = weekKey) else it }
+        val liveWeeklyLocked = ResourceCalculatorEngine.computeRemainingGoalResin(task, withWeeklyDone, emptyMap(), catalog, weekKey, "ru")
+        assertEquals(410, liveWeeklyLocked.totalRemainingResin)
+        assertEquals(320, liveWeeklyLocked.actionableNowResin)
+        assertFalse(liveWeeklyLocked.onlyWeeklyLockedRemains)
+
+        // Now complete books too -> ONLY locked weekly boss remains -> actionableNowResin == 0 & onlyWeeklyLockedRemains == true!
+        val onlyWeeklyLeft = withWeeklyDone.map { if (it.id == "b3") it.copy(current = 44, done = true) else it }
+        val lockedSummary = ResourceCalculatorEngine.computeRemainingGoalResin(task, onlyWeeklyLeft, emptyMap(), catalog, weekKey, "ru")
+        assertEquals(0, lockedSummary.actionableNowResin)
+        assertFalse(lockedSummary.hasPendingActionableResinItems)
+        assertTrue(lockedSummary.onlyWeeklyLockedRemains)
+
+        // Next Monday (new weekKey) -> weekly boss automatically unlocks as actionable resin again!
+        val nextWeekSummary = ResourceCalculatorEngine.computeRemainingGoalResin(task, onlyWeeklyLeft, emptyMap(), catalog, "EU:2026-12-28", "ru")
+        assertEquals(90, nextWeekSummary.actionableNowResin)
+        assertTrue(nextWeekSummary.hasPendingActionableResinItems)
+        assertFalse(nextWeekSummary.onlyWeeklyLockedRemains)
+    }
+
+    @Test
+    fun `parses shorthand Mora inputs with k and m suffixes and classifies resin vs resinless subtasks`() {
+        assertEquals(4_000_000, ResourceCalculatorEngine.parseShorthandNumber("4m"))
+        assertEquals(4_500_000, ResourceCalculatorEngine.parseShorthandNumber("4.5м"))
+        assertEquals(4_500_000, ResourceCalculatorEngine.parseShorthandNumber("4,5 млн"))
+        assertEquals(750_000, ResourceCalculatorEngine.parseShorthandNumber("750k"))
+        assertEquals(750_000, ResourceCalculatorEngine.parseShorthandNumber("750к"))
+        assertEquals(1_250_000, ResourceCalculatorEngine.parseShorthandNumber("1 250 000"))
+        assertEquals(1_250_000, ResourceCalculatorEngine.parseShorthandNumber("1,250,000"))
+        assertNull(ResourceCalculatorEngine.parseShorthandNumber("abc"))
+        assertNull(ResourceCalculatorEngine.parseShorthandNumber(""))
+
+        assertEquals("4.5м", ResourceCalculatorEngine.formatCompactCount(4_500_000, "ru"))
+        assertEquals("4.5m", ResourceCalculatorEngine.formatCompactCount(4_500_000, "en"))
+        assertEquals("750к", ResourceCalculatorEngine.formatCompactCount(750_000, "ru"))
+        assertEquals("750k", ResourceCalculatorEngine.formatCompactCount(750_000, "en"))
+
+        val weekKey = "EU:2026-12-21"
+        val moraSub = PlannerSubtaskEntity("m", "t", "Мора", materialId = "202")
+        val localSub = PlannerSubtaskEntity("l", "t", "Полынь", materialId = "101273")
+        val oreSub = PlannerSubtaskEntity("o", "t", "Руда", materialId = "104013")
+        val weeklyLockedSub = PlannerSubtaskEntity("w", "t", "Венец", materialId = "113095", weeklyCollectedWeekKey = weekKey)
+
+        assertTrue(ResourceCalculatorEngine.isResinSubtask(moraSub, catalog["202"], "characters", weekKey))
+        assertFalse(ResourceCalculatorEngine.isResinlessSubtask(moraSub, catalog["202"], "characters"))
+
+        assertFalse(ResourceCalculatorEngine.isResinSubtask(localSub, catalog["101273"], "characters", weekKey))
+        assertTrue(ResourceCalculatorEngine.isResinlessSubtask(localSub, catalog["101273"], "characters"))
+
+        assertFalse(ResourceCalculatorEngine.isResinSubtask(oreSub, catalog["104013"], "weapons", weekKey))
+        assertTrue(ResourceCalculatorEngine.isResinlessSubtask(oreSub, catalog["104013"], "weapons"))
+
+        assertFalse(ResourceCalculatorEngine.isResinSubtask(weeklyLockedSub, catalog["113095"], "characters", weekKey))
+        assertTrue(ResourceCalculatorEngine.isResinSubtask(weeklyLockedSub, catalog["113095"], "characters", "EU:2026-12-28"))
     }
 }

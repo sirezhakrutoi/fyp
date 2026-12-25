@@ -1,68 +1,65 @@
 [
   {
-    "name": "Character build with attached weapon & artifact set (RU)",
+    "name": "Full Genshin build plan with auto-calculated materials, weapon upgrade, 5-slot artifacts & stocks (RU)",
     "plan": {
       "format": "fyp-plan-v1",
-      "exportedAt": "2026-12-24T12:00:00Z",
       "tasks": [
         {
-          "id": "clorinde-90-1-10-10",
-          "title": "Прокачать Клоринду до 90 ур. (1/10/10)",
+          "id": "clorinde-build-90",
+          "title": "Прокачать Клоринду (70+ → 90, 1/10/10)",
           "notes": "Цель по статам: КШ 75%+, КУ 190%+, ВЭ 110%.",
           "priority": "P1",
           "category": "characters",
-          "sortOrder": 0,
-          "completed": false,
-          "characterId": "10000098",
           "characterName": "Клоринда",
-          "weaponName": "Отпущение грехов",
-          "artifactSetNames": ["Фрагмент гармонической фантазии"],
           "currentLevel": 70,
-          "targetLevel": 90,
           "currentAscended": true,
-          "targetAscended": false,
+          "targetLevel": 90,
           "currentTalents": [1, 8, 8],
           "targetTalents": [1, 10, 10],
-          "estimatedResin": 1420,
-          "subtasks": [
-            {
-              "title": "Философия о «Справедливости»",
-              "current": 14,
-              "target": 76,
-              "done": false,
-              "materialId": "104343",
-              "dungeonDays": [2, 5, 7]
-            },
-            {
-              "title": "Рог фонтмера",
-              "current": 26,
-              "target": 46,
-              "done": false,
-              "materialId": "113053"
-            },
-            {
-              "title": "Светящаяся звезда",
-              "current": 90,
-              "target": 168,
-              "done": false,
-              "materialId": "101237"
-            },
-            {
-              "title": "Вечный янтарь",
-              "current": 6,
-              "target": 12,
-              "done": false,
-              "materialId": "113048"
-            }
-          ]
+          "weaponName": "Отпущение грехов",
+          "weaponBuild": {
+            "needsUpgrade": true,
+            "currentLevel": 1,
+            "targetLevel": 90
+          },
+          "artifactSetNames": ["Фрагмент гармонической фантазии"],
+          "artifactNote": "КШ/КУ > АТК% > ВЭ",
+          "artifactSlots": [
+            { "slot": "flower", "state": 2 },
+            { "slot": "plume", "state": 2 },
+            { "slot": "sands", "state": 1, "desiredStat": "АТК%" },
+            { "slot": "goblet", "state": 0, "desiredStat": "Электро" },
+            { "slot": "circlet", "state": 1, "desiredStat": "КУ / КШ" }
+          ],
+          "materialStocks": {
+            "Мора": 3500000,
+            "Философия о «Справедливости»": 14,
+            "Рог Фонтмера": 26
+          }
+        },
+        {
+          "id": "cryo-traveler-talents-1-8-8",
+          "title": "Путешественник (Крио): таланты 1/6/6 → 1/8/8",
+          "priority": "P2",
+          "category": "characters",
+          "characterName": "Путешественник (Крио)",
+          "currentTalents": [1, 6, 6],
+          "targetTalents": [1, 8, 8]
+        },
+        {
+          "id": "favonius-warbow-90",
+          "title": "Прокачать Боевой лук Фавония (1 → 90)",
+          "priority": "P2",
+          "category": "weapons",
+          "weaponName": "Боевой лук Фавония",
+          "currentLevel": 1,
+          "targetLevel": 90
         },
         {
           "id": "abyss-reset-cycle",
           "title": "Закрыть Витую Бездну 12 этаж на 36★",
-          "priority": "P2",
-          "category": "personal",
-          "sortOrder": 1,
-          "completed": false,
+          "priority": "P3",
+          "category": "content",
           "subtasks": [
             {
               "title": "Подобрать 2 отряда под текущие резисты",
@@ -82,51 +79,56 @@
     }
   },
   {
-    "name": "Auto-calculated build + standalone artifacts + personal note",
+    "name": "Character with ready weapon + standalone 5-slot artifact farm + personal note (EN)",
     "plan": {
       "format": "fyp-plan-v1",
       "tasks": [
         {
-          "title": "Собрать Сандроне (80+ → 90, 1/10/10)",
+          "id": "sandrone-80p-90",
+          "title": "Build Sandrone (80+ → 90, 1/10/10)",
           "priority": "P1",
           "category": "characters",
           "characterName": "Sandrone",
-          "artifactSetNames": ["Disenchantment in Deep Shadow"],
           "currentLevel": 80,
           "currentAscended": true,
           "targetLevel": 90,
           "currentTalents": [1, 8, 8],
-          "targetTalents": [1, 10, 10]
+          "targetTalents": [1, 10, 10],
+          "weaponName": "Favonius Sword",
+          "weaponBuild": {
+            "needsUpgrade": false
+          },
+          "artifactSetNames": ["Disenchantment in Deep Shadow"]
         },
         {
-          "title": "Дофармить сет «Охотник Сумеречного двора»",
-          "notes": "Цель: HP% часы, Гидро/HP кубок, Крит. урон корона, ВЭ 120%+",
+          "id": "mh-domain-farm",
+          "title": "Farm Marechaussee Hunter 4pc",
           "priority": "P2",
           "category": "artifacts",
-          "artifactSetNames": ["Охотник Сумеречного двора"],
-          "estimatedResin": 800,
-          "subtasks": [
-            {
-              "title": "Заходы в данж артефактов (густая смола)",
-              "current": 5,
-              "target": 20,
-              "done": false
-            }
+          "artifactSetNames": ["Marechaussee Hunter"],
+          "artifactNote": "CRIT DMG > HP% > ER 120%+",
+          "artifactSlots": [
+            { "slot": "flower", "state": 2 },
+            { "slot": "plume", "state": 1 },
+            { "slot": "sands", "state": 0, "desiredStat": "HP%" },
+            { "slot": "goblet", "state": 0, "desiredStat": "Hydro / HP%" },
+            { "slot": "circlet", "state": 1, "desiredStat": "CRIT DMG" }
           ]
         },
         {
-          "title": "Оплатить интернет и разобрать почту",
+          "id": "personal-errands",
+          "title": "Pay internet bill & sort emails",
           "priority": "P3",
           "category": "personal",
           "subtasks": [
             {
-              "title": "Оплатить домашний интернет",
+              "title": "Pay home internet",
               "current": 0,
               "target": 1,
               "done": false
             },
             {
-              "title": "Ответить на важные письма",
+              "title": "Reply to important emails",
               "current": 0,
               "target": 1,
               "done": false

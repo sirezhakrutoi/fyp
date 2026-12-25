@@ -325,7 +325,7 @@ object WishImportEngine {
                 buildJsonObject {
                     put("export_timestamp", Instant.now().epochSecond)
                     put("export_app", "FYP")
-                    put("export_app_version", "1.0.0")
+                    put("export_app_version", "1.0.3")
                     put("version", "v4.0")
                 },
             )

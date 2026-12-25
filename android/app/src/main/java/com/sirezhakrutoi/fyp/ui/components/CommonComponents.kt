@@ -528,12 +528,19 @@ fun FypSevenElementLoadingScreen(
             modifier = Modifier.widthIn(max = 330.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_fyp_logo),
+                contentDescription = "FYP",
+                modifier = Modifier.size(84.dp),
+                contentScale = ContentScale.Fit,
+            )
+            Spacer(Modifier.height(10.dp))
             Text(
                 text = "FYP",
                 style = MaterialTheme.typography.titleLarge.copy(fontSize = 24.sp),
                 color = FypColors.Gold,
             )
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(24.dp))
 
             // Row of 7 canonical monochrome element emblems lighting up left -> right with real progress
             Row(

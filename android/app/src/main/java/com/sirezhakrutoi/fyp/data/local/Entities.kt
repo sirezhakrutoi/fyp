@@ -6,7 +6,76 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Relation
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+data class ArtifactSlotPlan(
+    val slot: String,        // "flower" | "plume" | "sands" | "goblet" | "circlet"
+    val state: Int = 0,      // 0 = empty, 1 = yellow '?' (temp/improvable), 2 = green check (good)
+    val desiredStat: String = "",
+)
+
+@Serializable
+data class WeaponBuildMeta(
+    val needsUpgrade: Boolean = false,
+    val currentLevel: Int = 1,
+    val currentAscended: Boolean = false,
+    val targetLevel: Int = 90,
+    val targetAscended: Boolean = false,
+)
+
+@Serializable
+data class GoalMeta(
+    val currentLevel: Int? = null,
+    val currentAscended: Boolean = false,
+    val targetLevel: Int? = null,
+    val targetAscended: Boolean = false,
+    val highCapTarget: Int = 90,
+    val currentTalents: List<Int>? = null, // [auto, skill, burst]
+    val targetTalents: List<Int>? = null,  // [auto, skill, burst]
+    val weaponBuild: WeaponBuildMeta? = null,
+    val artifactSlots: List<ArtifactSlotPlan> = emptyList(),
+    val artifactNote: String = "",
+) {
+    @OptIn(ExperimentalSerializationApi::class)
+    fun toJson(): String = META_JSON.encodeToString(this)
+
+    fun normalizedArtifactSlots(): List<ArtifactSlotPlan> {
+        val bySlot = artifactSlots.associateBy { it.slot.lowercase() }
+        return ALL_SLOTS.map { s ->
+            val found = bySlot[s]
+            ArtifactSlotPlan(
+                slot = s,
+                state = (found?.state ?: 0).coerceIn(0, 2),
+                desiredStat = found?.desiredStat?.trim().orEmpty(),
+            )
+        }
+    }
+
+    companion object {
+        val ALL_SLOTS = listOf("flower", "plume", "sands", "goblet", "circlet")
+
+        @OptIn(ExperimentalSerializationApi::class)
+        private val META_JSON = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            coerceInputValues = true
+            encodeDefaults = false
+            explicitNulls = false
+        }
+
+        fun defaultArtifactSlots(): List<ArtifactSlotPlan> =
+            ALL_SLOTS.map { ArtifactSlotPlan(slot = it, state = 0, desiredStat = "") }
+
+        fun parse(raw: String?): GoalMeta {
+            if (raw.isNullOrBlank()) return GoalMeta()
+            return runCatching { META_JSON.decodeFromString<GoalMeta>(raw) }.getOrDefault(GoalMeta())
+        }
+    }
+}
 
 @Entity(tableName = "planner_tasks")
 @Serializable
@@ -15,14 +84,14 @@ data class PlannerTaskEntity(
     val title: String,
     val notes: String = "",
     val priority: String = "P2",         // P1, P2, P3, P4
-    val category: String = "characters", // characters, weapons, artifacts, personal
+    val category: String = "characters", // characters, weapons, artifacts, personal, content
     val sortOrder: Int = 0,
     val completed: Boolean = false,
     val characterId: String? = null,
     val weaponId: String? = null,
     val artifactSetId: String? = null,
     val artifactSetIdsCsv: String = "",  // e.g. "15046,15026" for attached artifact set(s)
-    val goalMetaJson: String = "",       // optional JSON metadata (exact levels/ascensions/talents)
+    val goalMetaJson: String = "",       // serialized GoalMeta (levels/talents/weaponBuild/artifactSlots)
     val estimatedResin: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
 ) {
@@ -32,6 +101,8 @@ data class PlannerTaskEntity(
         artifactSetIdsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { list.add(it) }
         return list.toList()
     }
+
+    fun parsedMeta(): GoalMeta = GoalMeta.parse(goalMetaJson)
 }
 
 @Entity(
@@ -56,11 +127,16 @@ data class PlannerSubtaskEntity(
     val target: Int = 1,
     val done: Boolean = false,
     val materialId: String? = null,
-    val dungeonDaysCsv: String = "",  // e.g. "2,5,7"
+    val dungeonDaysCsv: String = "",       // e.g. "2,5,7"
     val sortOrder: Int = 0,
+    val sourceGroup: String = "",          // "", "character", "weapon"
+    val weeklyCollectedWeekKey: String = "", // e.g. "EU:2026-12-21"; auto-resets Mon 04:00 server time!
 ) {
     fun dungeonDays(): List<Int> =
         dungeonDaysCsv.split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..7 }
+
+    fun isCollectedThisWeek(currentServerWeekKey: String): Boolean =
+        weeklyCollectedWeekKey.isNotBlank() && weeklyCollectedWeekKey == currentServerWeekKey
 }
 
 data class PlannerTaskWithSubtasks(

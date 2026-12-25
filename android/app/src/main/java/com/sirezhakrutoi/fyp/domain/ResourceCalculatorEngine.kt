@@ -66,13 +66,24 @@ data class PlannerGoalAlchemyReport(
     val allCoveredByAlchemy: Boolean,
 )
 
+data class GoalResinSummary(
+    val totalRemainingResin: Int,
+    val actionableNowResin: Int,
+    val actionableDays: Int,
+    val totalRemainingDays: Int,
+    val hasPendingResinItems: Boolean,
+    val hasPendingActionableResinItems: Boolean,
+    val hasPendingResinlessItems: Boolean,
+    val onlyWeeklyLockedRemains: Boolean,
+)
+
 /**
  * Pure-Kotlin resource calculator & 3:1 alchemy engine for Characters and Weapons:
  *  - Supports ANY exact level 1..90 + explicit unascended / ascended boundaries (20/20+, 40/40+, 50/50+, 60/60+, 70/70+, 80/80+, 90).
  *  - Official exact 90-level Genshin Character EXP curve with Hero's Wit (20,000 EXP) + Adventurer's Experience (5,000 EXP) breakdown.
- *  - Explicit 90 / 95 / 100 cap target ("Блуждающая Удача" / Masterless Stella Fortuna: 95 -> 1x, 100 -> 3x).
- *  - Individual current/target levels (1..10) for all 3 character talents (auto/skill/burst).
- *  - Full 3:1 Alchemy cascade across craftFromId chains used inside Planner goals.
+ *  - Exact Mora calculation & shorthand parser (k/к, m/м) for Calculator and Planner goals.
+ *  - Dynamic remaining resin calculator accounting for stocks, checkmarks, 3:1 alchemy, attached weapons, and weekly boss resets.
+ *  - Resin vs Resinless classification for fast filtering.
  */
 object ResourceCalculatorEngine {
 
@@ -516,7 +527,240 @@ object ResourceCalculatorEngine {
         return total
     }
 
-    private fun estimateResin(
+    /**
+     * Parses human-friendly numbers with k/к/тыс and m/м/млн suffixes:
+     * e.g. "4m" -> 4_000_000, "4.5м" -> 4_500_000, "750k" -> 750_000, "1 250 000" -> 1_250_000.
+     */
+    fun parseShorthandNumber(raw: String): Int? {
+        val cleaned = raw.trim()
+            .lowercase()
+            .replace('\u00A0', ' ')
+            .replace("_", "")
+        if (cleaned.isBlank()) return null
+
+        val match = Regex("^([0-9][0-9\\s.,]*)\\s*(млн|тыс|[kmкм])?$").find(cleaned) ?: return null
+        val numPartRaw = match.groupValues[1].trim()
+        val suffix = match.groupValues[2].trim()
+
+        val multiplier = when (suffix) {
+            "m", "м", "млн" -> 1_000_000.0
+            "k", "к", "тыс" -> 1_000.0
+            else -> 1.0
+        }
+
+        val normalizedNum = if (multiplier > 1.0) {
+            // Decimal shorthand like "4.5m" or "4,5м"
+            numPartRaw.replace(" ", "").replace(',', '.')
+        } else {
+            val noSpaces = numPartRaw.replace(" ", "")
+            // If commas/dots look like thousand separators (e.g. 1,250,000 or 4.500.000) strip them
+            when {
+                Regex("^\\d{1,3}([.,]\\d{3})+$").matches(noSpaces) -> noSpaces.replace(".", "").replace(",", "")
+                else -> noSpaces.replace(',', '.')
+            }
+        }
+
+        val parsed = normalizedNum.toDoubleOrNull() ?: return null
+        if (parsed.isNaN() || parsed.isInfinite() || parsed < 0.0) return null
+        val scaled = kotlin.math.round(parsed * multiplier)
+        return scaled.coerceIn(0.0, Int.MAX_VALUE.toDouble()).toInt()
+    }
+
+    /** Formats large counts cleanly for compact tiles & badges (e.g. 4_500_000 -> "4.5m" / "4.5м", 750_000 -> "750k" / "750к"). */
+    fun formatCompactCount(value: Int, lang: String = "ru"): String {
+        val v = value.coerceAtLeast(0)
+        val mUnit = if (lang == "ru") "м" else "m"
+        val kUnit = if (lang == "ru") "к" else "k"
+        return when {
+            v >= 1_000_000 -> {
+                val m = v / 1_000_000.0
+                val s = if (v % 1_000_000 == 0) "${v / 1_000_000}" else String.format(java.util.Locale.US, "%.1f", m).removeSuffix(".0")
+                "$s$mUnit"
+            }
+            v >= 10_000 -> {
+                val k = v / 1_000.0
+                val s = if (v % 1_000 == 0) "${v / 1_000}" else String.format(java.util.Locale.US, "%.1f", k).removeSuffix(".0")
+                "$s$kUnit"
+            }
+            else -> "$v"
+        }
+    }
+
+    fun isResinMaterialCategory(category: String): Boolean =
+        category in setOf("book", "weapon", "boss", "weekly", "gem", "exp", "currency")
+
+    /** True if this subtask requires Original Resin right now (excludes weekly bosses already collected this week). */
+    fun isResinSubtask(
+        sub: PlannerSubtaskEntity,
+        material: MaterialRecord?,
+        taskCategory: String,
+        currentWeekKey: String,
+    ): Boolean {
+        if (sub.materialId == MASTERLESS_FORTUNA_ID) return false
+        if (material != null) {
+            if (material.category == "weekly" && sub.isCollectedThisWeek(currentWeekKey)) return false
+            return isResinMaterialCategory(material.category)
+        }
+        return taskCategory == "artifacts"
+    }
+
+    /** True if this subtask can be farmed or completed WITHOUT spending resin (mob drops, specialties, ore, manual tasks). */
+    fun isResinlessSubtask(
+        sub: PlannerSubtaskEntity,
+        material: MaterialRecord?,
+        taskCategory: String,
+    ): Boolean {
+        if (sub.materialId == MASTERLESS_FORTUNA_ID) return true
+        if (material != null) return !isResinMaterialCategory(material.category)
+        return taskCategory != "artifacts"
+    }
+
+    /**
+     * Dynamically computes the REAL remaining resin for a Planner goal from currently missing materials
+     * (after subtracting entered stocks, checked subtasks, 3:1 alchemy across tiers, and attached weapons).
+     * Separately excludes weekly bosses already collected this week from `actionableNowResin`.
+     */
+    fun computeRemainingGoalResin(
+        task: PlannerTaskEntity,
+        subs: List<PlannerSubtaskEntity>,
+        extraStock: Map<String, Int>,
+        catalog: Map<String, MaterialRecord>,
+        currentWeekKey: String,
+        lang: String = "ru",
+    ): GoalResinSummary {
+        if (task.completed) {
+            return GoalResinSummary(0, 0, 0, 0, false, false, false, false)
+        }
+
+        val alchemy = resolvePlannerGoalAlchemy(subs, extraStock, catalog, lang)
+
+        fun isSubDone(s: PlannerSubtaskEntity): Boolean {
+            if (s.done || s.current >= s.target) return true
+            val a = s.materialId?.let { alchemy.byMaterialId[it] }
+            return a != null && a.missingAfterAlchemy == 0
+        }
+
+        val matSubs = subs.filter { it.materialId != null && it.materialId in catalog }
+        val nonMatSubs = subs.filter { it.materialId == null || it.materialId !in catalog }
+
+        var hasPendingResin = false
+        var hasPendingActionableResin = false
+        var hasPendingResinless = false
+        var hasPendingWeeklyLocked = false
+
+        val totalNeeds = mutableListOf<CalculatorMaterialNeed>()
+        val actionableNeeds = mutableListOf<CalculatorMaterialNeed>()
+        var missingMora = 0
+        var missingHeroWit = 0
+        var missingAdvExp = 0
+
+        // Group material subtasks by materialId so multi-source (e.g. char + weapon Mora) sums cleanly!
+        val subsByMat = matSubs.groupBy { it.materialId!! }
+        for ((mid, list) in subsByMat) {
+            val mat = catalog[mid] ?: continue
+            val allCheckedDone = list.all { it.done }
+            val aInfo = alchemy.byMaterialId[mid]
+            val missing = if (allCheckedDone) 0 else (aInfo?.missingAfterAlchemy ?: max(0, list.sumOf { it.target } - list.sumOf { it.current }))
+
+            if (missing <= 0) continue
+
+            val isWeekly = mat.category == "weekly"
+            val weeklyCollectedNow = isWeekly && list.all { it.isCollectedThisWeek(currentWeekKey) }
+            val isResinCat = isResinMaterialCategory(mat.category)
+
+            if (isResinCat) {
+                hasPendingResin = true
+                if (weeklyCollectedNow) {
+                    hasPendingWeeklyLocked = true
+                } else {
+                    hasPendingActionableResin = true
+                }
+            } else {
+                hasPendingResinless = true
+            }
+
+            when (mid) {
+                MORA_ID -> missingMora += missing
+                HERO_WIT_ID -> missingHeroWit += missing
+                ADVENTURER_EXP_ID -> missingAdvExp += missing
+                else -> {
+                    val need = CalculatorMaterialNeed(
+                        materialId = mid,
+                        name = mat.localizedName(lang),
+                        rarity = mat.rarity,
+                        category = mat.category,
+                        iconUrl = mat.iconUrl,
+                        requiredTotal = list.sumOf { it.target },
+                        ownedDirect = aInfo?.ownedDirect ?: 0,
+                        craftedFromLower = aInfo?.craftedFromLower ?: 0,
+                        missingAfterAlchemy = missing,
+                        days = mat.days,
+                        dungeonName = mat.localizedDungeon(lang),
+                    )
+                    totalNeeds.add(need)
+                    if (!weeklyCollectedNow) actionableNeeds.add(need)
+                }
+            }
+        }
+
+        // Check non-material subtasks (e.g., artifact domain runs or manual checklist steps)
+        var nonMatResin = 0
+        for (s in nonMatSubs) {
+            if (isSubDone(s)) continue
+            if (task.category == "artifacts") {
+                hasPendingResin = true
+                hasPendingActionableResin = true
+                val rem = max(0, s.target - s.current)
+                // If target looks like domain runs (<= 500), estimate 20 resin/run; otherwise scale proportionally
+                if (s.target in 2..500 && task.estimatedResin == 0) {
+                    nonMatResin += rem * 20
+                }
+            } else {
+                hasPendingResinless = true
+            }
+        }
+
+        // Artifact goals with 5-slot checklist and incomplete slots also count as actionable resin target!
+        val meta = task.parsedMeta()
+        val hasIncompleteArtifactSlots = (task.category == "artifacts" || task.artifactSetIds().isNotEmpty()) &&
+            meta.artifactSlots.any { it.state < 2 }
+        if (task.category == "artifacts" && hasIncompleteArtifactSlots) {
+            hasPendingResin = true
+            hasPendingActionableResin = true
+        }
+
+        val totalMatResin = estimateResin(totalNeeds, missingMora, missingHeroWit, missingAdvExp)
+        val actionableMatResin = estimateResin(actionableNeeds, missingMora, missingHeroWit, missingAdvExp)
+
+        // Fallback for legacy artifact/custom goals that only set static estimatedResin and have no DB materials
+        val fallbackScaledResin = if (matSubs.isEmpty() && task.estimatedResin > 0 && nonMatSubs.isNotEmpty()) {
+            val totalTgt = nonMatSubs.sumOf { it.target.coerceAtLeast(1) }.coerceAtLeast(1)
+            val totalDone = nonMatSubs.sumOf { if (it.done) it.target else it.current.coerceIn(0, it.target) }
+            val remRatio = ((totalTgt - totalDone).coerceAtLeast(0)).toDouble() / totalTgt.toDouble()
+            (task.estimatedResin * remRatio).toInt()
+        } else if (matSubs.isEmpty() && nonMatSubs.isEmpty() && task.category == "artifacts" && task.estimatedResin > 0) {
+            task.estimatedResin
+        } else {
+            nonMatResin
+        }
+
+        val totalResin = totalMatResin + fallbackScaledResin
+        val actionableResin = actionableMatResin + fallbackScaledResin
+        val onlyWeeklyLocked = hasPendingWeeklyLocked && !hasPendingActionableResin && actionableResin == 0
+
+        return GoalResinSummary(
+            totalRemainingResin = totalResin,
+            actionableNowResin = actionableResin,
+            actionableDays = if (actionableResin > 0) ceil(actionableResin / 180.0).toInt().coerceAtLeast(1) else 0,
+            totalRemainingDays = if (totalResin > 0) ceil(totalResin / 180.0).toInt().coerceAtLeast(1) else 0,
+            hasPendingResinItems = hasPendingResin,
+            hasPendingActionableResinItems = hasPendingActionableResin,
+            hasPendingResinlessItems = hasPendingResinless,
+            onlyWeeklyLockedRemains = onlyWeeklyLocked,
+        )
+    }
+
+    internal fun estimateResin(
         needs: List<CalculatorMaterialNeed>,
         missingMora: Int,
         missingHeroWits: Int,
@@ -524,7 +768,20 @@ object ResourceCalculatorEngine {
     ): Int {
         var resin = 0.0
         val bossMissing = needs.filter { it.category == "boss" }.sumOf { it.missingAfterAlchemy }
-        if (bossMissing > 0) resin += ceil(bossMissing / 2.55) * 40.0
+        if (bossMissing > 0) {
+            resin += ceil(bossMissing / 2.55) * 40.0
+        } else {
+            // Only count gem resin separately when world boss drops are already finished (avoids double-counting)
+            val gemFragmentEquiv = needs.filter { it.category == "gem" }.sumOf {
+                when (it.rarity) {
+                    5 -> it.missingAfterAlchemy * 9.0
+                    4 -> it.missingAfterAlchemy * 3.0
+                    3 -> it.missingAfterAlchemy.toDouble()
+                    else -> it.missingAfterAlchemy / 3.0
+                }
+            }
+            if (gemFragmentEquiv > 0.0) resin += ceil(gemFragmentEquiv / 3.1) * 40.0
+        }
 
         val weeklyMissing = needs.filter { it.category == "weekly" }.sumOf { it.missingAfterAlchemy }
         if (weeklyMissing > 0) resin += ceil(weeklyMissing / 2.4) * 30.0
@@ -555,7 +812,7 @@ object ResourceCalculatorEngine {
         return resin.toInt()
     }
 
-    /** Creates a PlannerTask + concrete subtasks from a CalculationResult (NO duplicate resin line in notes!). */
+    /** Creates a PlannerTask + concrete subtasks from a CalculationResult (includes Mora, EXP books, and sourceGroup!). */
     fun toPlannerGoal(
         result: CalculationResult,
         category: String,
@@ -568,6 +825,7 @@ object ResourceCalculatorEngine {
         extraNotes: String = "",
         goalMetaJson: String = "",
         existingTaskId: String? = null,
+        sourceGroup: String = "",
     ): Pair<PlannerTaskEntity, List<PlannerSubtaskEntity>> {
         val taskId = existingTaskId ?: UUID.randomUUID().toString()
         val notesParts = mutableListOf<String>()
@@ -610,6 +868,7 @@ object ResourceCalculatorEngine {
                     materialId = m.materialId,
                     dungeonDaysCsv = m.days.joinToString(","),
                     sortOrder = idx++,
+                    sourceGroup = sourceGroup,
                 ),
             )
         }
@@ -624,6 +883,7 @@ object ResourceCalculatorEngine {
                     done = false,
                     materialId = HERO_WIT_ID,
                     sortOrder = idx++,
+                    sourceGroup = sourceGroup,
                 ),
             )
         }
@@ -638,6 +898,7 @@ object ResourceCalculatorEngine {
                     done = false,
                     materialId = ADVENTURER_EXP_ID,
                     sortOrder = idx++,
+                    sourceGroup = sourceGroup,
                 ),
             )
         }
@@ -652,6 +913,22 @@ object ResourceCalculatorEngine {
                     done = false,
                     materialId = MYSTIC_ORE_ID,
                     sortOrder = idx++,
+                    sourceGroup = sourceGroup,
+                ),
+            )
+        }
+        if (result.totalMora > 0) {
+            subtasks.add(
+                PlannerSubtaskEntity(
+                    id = UUID.randomUUID().toString(),
+                    taskId = taskId,
+                    title = if (lang == "ru") "Мора" else "Mora",
+                    current = 0,
+                    target = result.totalMora,
+                    done = false,
+                    materialId = MORA_ID,
+                    sortOrder = idx++,
+                    sourceGroup = sourceGroup,
                 ),
             )
         }
@@ -666,6 +943,7 @@ object ResourceCalculatorEngine {
                     done = false,
                     materialId = MASTERLESS_FORTUNA_ID,
                     sortOrder = idx++,
+                    sourceGroup = sourceGroup,
                 ),
             )
         }

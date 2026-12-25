@@ -1,6 +1,7 @@
 package com.sirezhakrutoi.fyp.data.repo
 
 import android.content.Context
+import com.sirezhakrutoi.fyp.BuildConfig
 import com.sirezhakrutoi.fyp.data.model.AppConfigRecord
 import com.sirezhakrutoi.fyp.data.model.ArtifactSetRecord
 import com.sirezhakrutoi.fyp.data.model.BossGuideRecord
@@ -97,42 +98,61 @@ class DatasetSyncRepository(private val context: Context) {
         true
     }
 
+    private fun readAssetSeedText(name: String): String =
+        runCatching {
+            context.assets.open("seed/$name").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrDefault("")
+
+    private inline fun <reified T> decodeOrSeedFallback(
+        name: String,
+        defaultValue: T,
+        isEmptyCheck: (T) -> Boolean = { false },
+    ): T {
+        val cachedFile = File(cacheDir, name)
+        if (cachedFile.exists()) {
+            val fromCache = runCatching {
+                json.decodeFromString<T>(cachedFile.readText(Charsets.UTF_8))
+            }.getOrNull()
+            if (fromCache != null && !isEmptyCheck(fromCache)) return fromCache
+        }
+        // Cache missing, corrupted, or unexpectedly empty -> recover transparently from bundled APK seed!
+        val seedRaw = readAssetSeedText(name)
+        if (seedRaw.isNotBlank()) {
+            val fromSeed = runCatching { json.decodeFromString<T>(seedRaw) }.getOrNull()
+            if (fromSeed != null) {
+                runCatching { cachedFile.writeText(seedRaw, Charsets.UTF_8) }
+                return fromSeed
+            }
+        }
+        return defaultValue
+    }
+
     suspend fun loadCachedDataset(onProgress: (Float, String) -> Unit = { _, _ -> }): LoadedDataset = withContext(Dispatchers.IO) {
         if (needsInitialSeedUnpack()) {
             unpackSeedIfNeeded(onProgress)
         }
-        fun readText(name: String): String {
-            val cached = File(cacheDir, name)
-            return if (cached.exists()) {
-                cached.readText(Charsets.UTF_8)
-            } else {
-                runCatching {
-                    context.assets.open("seed/$name").bufferedReader(Charsets.UTF_8).use { it.readText() }
-                }.getOrDefault("")
-            }
-        }
 
         onProgress(0.15f, "manifest.json")
-        val manifest = runCatching { json.decodeFromString<ManifestRecord>(readText("manifest.json")) }.getOrDefault(ManifestRecord())
-        val config = runCatching { json.decodeFromString<AppConfigRecord>(readText("config.json")) }.getOrDefault(AppConfigRecord())
+        val manifest = decodeOrSeedFallback("manifest.json", ManifestRecord())
+        val config = decodeOrSeedFallback("config.json", AppConfigRecord())
 
         onProgress(0.35f, "characters")
-        val charsRu = runCatching { json.decodeFromString<List<CharacterRecord>>(readText("characters_ru.json")) }.getOrDefault(emptyList())
-        val charsEn = runCatching { json.decodeFromString<List<CharacterRecord>>(readText("characters_en.json")) }.getOrDefault(emptyList())
+        val charsRu = decodeOrSeedFallback("characters_ru.json", emptyList<CharacterRecord>()) { it.isEmpty() }
+        val charsEn = decodeOrSeedFallback("characters_en.json", emptyList<CharacterRecord>()) { it.isEmpty() }
 
         onProgress(0.55f, "weapons & artifacts")
-        val weaponsRu = runCatching { json.decodeFromString<List<WeaponRecord>>(readText("weapons_ru.json")) }.getOrDefault(emptyList())
-        val weaponsEn = runCatching { json.decodeFromString<List<WeaponRecord>>(readText("weapons_en.json")) }.getOrDefault(emptyList())
-        val artifacts = runCatching { json.decodeFromString<List<ArtifactSetRecord>>(readText("artifacts.json")) }.getOrDefault(emptyList())
+        val weaponsRu = decodeOrSeedFallback("weapons_ru.json", emptyList<WeaponRecord>()) { it.isEmpty() }
+        val weaponsEn = decodeOrSeedFallback("weapons_en.json", emptyList<WeaponRecord>()) { it.isEmpty() }
+        val artifacts = decodeOrSeedFallback("artifacts.json", emptyList<ArtifactSetRecord>()) { it.isEmpty() }
 
         onProgress(0.75f, "materials & dungeons")
-        val materials = runCatching { json.decodeFromString<Map<String, MaterialRecord>>(readText("materials.json")) }.getOrDefault(emptyMap())
-        val dungeons = runCatching { json.decodeFromString<DungeonsDataset>(readText("dungeons.json")) }.getOrDefault(DungeonsDataset())
+        val materials = decodeOrSeedFallback("materials.json", emptyMap<String, MaterialRecord>()) { it.isEmpty() }
+        val dungeons = decodeOrSeedFallback("dungeons.json", DungeonsDataset())
 
         onProgress(0.90f, "kqm & bosses")
-        val kqm = runCatching { json.decodeFromString<Map<String, KqmGuideRecord>>(readText("kqm_guides.json")) }.getOrDefault(emptyMap())
-        val bosses = runCatching { json.decodeFromString<List<BossGuideRecord>>(readText("bosses.json")) }.getOrDefault(emptyList())
-        val promos = runCatching { json.decodeFromString<List<PromoCodeRecord>>(readText("promo_codes.json")) }.getOrDefault(emptyList())
+        val kqm = decodeOrSeedFallback("kqm_guides.json", emptyMap<String, KqmGuideRecord>())
+        val bosses = decodeOrSeedFallback("bosses.json", emptyList<BossGuideRecord>()) { it.isEmpty() }
+        val promos = decodeOrSeedFallback("promo_codes.json", emptyList<PromoCodeRecord>())
 
         onProgress(1f, "done")
         LoadedDataset(
@@ -153,7 +173,8 @@ class DatasetSyncRepository(private val context: Context) {
 
     /**
      * Pulls latest dataset directly from `sirezhakrutoi/fyp` orphan branch `data/generated/`.
-     * Downloads into a staging directory first and swaps atomically so a mid-sync error never corrupts local data.
+     * Downloads & validates JSON into a staging directory first and swaps atomically so a mid-sync
+     * or truncated network error never corrupts local cached data.
      */
     suspend fun syncFromRemote(onProgress: (Float, String) -> Unit): Result<LoadedDataset> = withContext(Dispatchers.IO) {
         runCatching {
@@ -166,13 +187,16 @@ class DatasetSyncRepository(private val context: Context) {
                 onProgress(idx / total, fileName)
                 val req = Request.Builder()
                     .url("$REMOTE_DATA_BASE/$fileName")
-                    .header("User-Agent", "FYP-Android/1.0.2")
+                    .header("User-Agent", "FYP-Android/${BuildConfig.VERSION_NAME}")
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         error("HTTP ${resp.code} при загрузке $fileName")
                     }
                     val body = resp.body?.string() ?: error("Пустой ответ для $fileName")
+                    // Validate JSON syntax before accepting into staging!
+                    runCatching { json.parseToJsonElement(body) }
+                        .getOrElse { error("Повреждённый JSON в $fileName") }
                     File(stagingDir, fileName).writeText(body, Charsets.UTF_8)
                 }
                 onProgress((idx + 0.85f) / total, fileName)
@@ -200,7 +224,7 @@ class DatasetSyncRepository(private val context: Context) {
         runCatching {
             val req = Request.Builder()
                 .url(PROMO_LIVE_URL)
-                .header("User-Agent", "FYP-Android/1.0.2")
+                .header("User-Agent", "FYP-Android/${BuildConfig.VERSION_NAME}")
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")

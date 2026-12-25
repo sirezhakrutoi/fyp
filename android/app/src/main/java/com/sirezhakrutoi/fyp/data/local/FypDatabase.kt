@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BannerPityStateEntity::class,
         RedeemedCodeEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class FypDatabase : RoomDatabase() {
@@ -41,6 +41,13 @@ abstract class FypDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE planner_subtasks ADD COLUMN sourceGroup TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE planner_subtasks ADD COLUMN weeklyCollectedWeekKey TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): FypDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -48,7 +55,7 @@ abstract class FypDatabase : RoomDatabase() {
                     FypDatabase::class.java,
                     "fyp_local.db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

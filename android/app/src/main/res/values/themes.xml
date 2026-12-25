@@ -1,8 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="fyp_canvas">#1C1D22</color>
+    <color name="fyp_splash_bg">#161B29</color>
+
     <style name="Theme.FYP" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/fyp_canvas</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
-    <color name="fyp_canvas">#1C1D22</color>
+
+    <style name="Theme.FYP.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/fyp_splash_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_crown</item>
+        <item name="postSplashScreenTheme">@style/Theme.FYP</item>
+    </style>
 </resources>

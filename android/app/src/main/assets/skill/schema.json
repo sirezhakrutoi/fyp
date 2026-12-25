@@ -23,7 +23,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "Optional stable ID for deduplication on re-import"
+            "minLength": 1,
+            "description": "Optional stable slug/ID for deduplication on re-import"
           },
           "title": {
             "type": "string",
@@ -52,19 +53,50 @@
           },
           "characterId": {
             "type": "string",
-            "description": "Optional Yatta character ID (e.g. 10000098 for Clorinde)"
+            "description": "Optional official Yatta character ID (e.g. 10000098 for Clorinde)"
           },
           "characterName": {
             "type": "string",
-            "description": "Optional RU or EN character name for automatic database matching"
+            "description": "Official RU or EN in-game character name (verify against FYP data branch / gi.yatta.moe)"
           },
           "weaponId": {
             "type": "string",
-            "description": "Optional Yatta weapon ID (e.g. 11515 for Absolution)"
+            "description": "Optional official Yatta weapon ID (e.g. 11515 for Absolution)"
           },
           "weaponName": {
             "type": "string",
-            "description": "Optional RU or EN weapon name (standalone or attached to character build)"
+            "description": "Official RU or EN weapon name (standalone or attached to a character goal)"
+          },
+          "weaponBuild": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Optional upgrade settings for a weapon attached to a character goal",
+            "properties": {
+              "needsUpgrade": {
+                "type": "boolean",
+                "default": false
+              },
+              "currentLevel": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 90,
+                "default": 1
+              },
+              "currentAscended": {
+                "type": "boolean",
+                "default": false
+              },
+              "targetLevel": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 90,
+                "default": 90
+              },
+              "targetAscended": {
+                "type": "boolean",
+                "default": false
+              }
+            }
           },
           "artifactSetId": {
             "type": "string",
@@ -77,12 +109,46 @@
           },
           "artifactSetName": {
             "type": "string",
-            "description": "Optional RU or EN artifact set name for automatic database matching"
+            "description": "Optional official RU or EN artifact set name"
           },
           "artifactSetNames": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "Optional RU or EN artifact set names for automatic database matching"
+            "description": "Optional official RU or EN artifact set names (1 for 4pc, 2 for 2pc+2pc)"
+          },
+          "artifactNote": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "Short desired mainstats/substats note for artifact checklist"
+          },
+          "artifactSlots": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "description": "Optional 5-slot artifact progress checklist (flower/plume/sands/goblet/circlet)",
+            "items": {
+              "type": "object",
+              "required": ["slot"],
+              "additionalProperties": false,
+              "properties": {
+                "slot": {
+                  "type": "string",
+                  "enum": ["flower", "plume", "sands", "goblet", "circlet"]
+                },
+                "state": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 2,
+                  "default": 0,
+                  "description": "0 = missing, 1 = temporary/improvable (?), 2 = good piece (check)"
+                },
+                "desiredStat": {
+                  "type": "string",
+                  "maxLength": 40,
+                  "description": "Short desired mainstat/substat for this slot (e.g. ATK%, Cryo DMG, CRIT Rate)"
+                }
+              }
+            }
           },
           "currentLevel": {
             "type": "integer",
@@ -96,30 +162,50 @@
           },
           "currentAscended": {
             "type": "boolean",
-            "default": false
+            "default": false,
+            "description": "True if already ascended at boundary level (e.g. 70+ or 80+)"
           },
           "targetAscended": {
             "type": "boolean",
-            "default": false
+            "default": false,
+            "description": "True if goal includes ascending at target boundary (e.g. 80+)"
+          },
+          "highCapTarget": {
+            "type": "integer",
+            "enum": [90, 95, 100],
+            "default": 90,
+            "description": "Optional level 95/100 target (Masterless Stella Fortuna)"
           },
           "currentTalents": {
             "type": "array",
             "minItems": 3,
             "maxItems": 3,
-            "items": { "type": "integer", "minimum": 1, "maximum": 10 }
+            "items": { "type": "integer", "minimum": 1, "maximum": 10 },
+            "description": "[normalAttack, skill, burst]"
           },
           "targetTalents": {
             "type": "array",
             "minItems": 3,
             "maxItems": 3,
-            "items": { "type": "integer", "minimum": 1, "maximum": 10 }
+            "items": { "type": "integer", "minimum": 1, "maximum": 10 },
+            "description": "[normalAttack, skill, burst]"
+          },
+          "materialStocks": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Optional owned stock overlay keyed by Yatta material ID or official RU/EN material name (e.g. {\"Мора\": 4000000, \"104343\": 12})"
           },
           "estimatedResin": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "description": "Optional resin estimate for exports; AI should omit this on characters/weapons so FYP computes live resin automatically"
           },
           "subtasks": {
             "type": "array",
+            "description": "Checklist steps. Strictly OMIT on characters/weapons so FYP auto-calculates exact DB materials; use for personal/content/optional artifact run steps.",
             "items": {
               "type": "object",
               "required": ["title"],
@@ -146,7 +232,7 @@
                 },
                 "materialId": {
                   "type": "string",
-                  "description": "Optional Yatta material ID to link with Today in Domains & 3:1 Alchemy"
+                  "description": "Optional Yatta material ID (present in FYP exports)"
                 },
                 "dungeonDays": {
                   "type": "array",
@@ -156,6 +242,11 @@
                     "maximum": 7
                   },
                   "description": "1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat, 7=Sun"
+                },
+                "sourceGroup": {
+                  "type": "string",
+                  "enum": ["character", "weapon", ""],
+                  "description": "Optional material subgroup in exports (character vs attached weapon)"
                 }
               }
             }

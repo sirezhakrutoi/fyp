@@ -3,12 +3,14 @@ package com.sirezhakrutoi.fyp.domain
 import com.sirezhakrutoi.fyp.data.local.PlannerTaskWithSubtasks
 import com.sirezhakrutoi.fyp.data.model.DungeonsDataset
 import com.sirezhakrutoi.fyp.data.model.MaterialRecord
+import java.time.DayOfWeek
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.time.temporal.TemporalAdjusters
 
 data class TodayDungeonItem(
     val taskId: String,
@@ -25,9 +27,9 @@ data class TodayDungeonItem(
 )
 
 /**
- * Resolves the active Genshin server day (with 04:00 AM daily reset)
- * for EU (UTC+1), Asia (UTC+8), and NA (UTC-5), converts the server reset time
- * accurately into the user's device local timezone, and extracts domain-gated
+ * Resolves the active Genshin server day (with 04:00 AM daily reset) and weekly cycle
+ * (Monday 04:00 AM reset) for EU (UTC+1), Asia (UTC+8), and NA (UTC-5), converts the server
+ * reset time accurately into the user's device local timezone, and extracts domain-gated
  * planner subtasks farmable today.
  */
 object TodayDungeonResolver {
@@ -54,6 +56,22 @@ object TodayDungeonResolver {
         val serverTime: ZonedDateTime = nowInstant.atOffset(serverOffset(server)).toZonedDateTime()
         val effective = if (serverTime.hour < 4) serverTime.minusDays(1) else serverTime
         return effective.dayOfWeek.value // 1=Mon..7=Sun
+    }
+
+    /**
+     * Returns a stable weekly key (e.g. "EU:2026-12-21") representing the Monday date of the
+     * current server week, automatically flipping at Monday 04:00 AM of the chosen server!
+     */
+    fun currentServerWeekKey(server: String, nowInstant: Instant = Instant.now()): String {
+        val serverCode = when (server.uppercase()) {
+            "ASIA" -> "ASIA"
+            "NA", "AMERICA" -> "NA"
+            else -> "EU"
+        }
+        val serverTime = nowInstant.atOffset(serverOffset(serverCode))
+        val effectiveDate = (if (serverTime.hour < 4) serverTime.minusDays(1) else serverTime).toLocalDate()
+        val monday = effectiveDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        return "$serverCode:$monday"
     }
 
     /** Returns the exact Instant of the next 04:00 daily reset for the selected server. */
@@ -129,12 +147,19 @@ object TodayDungeonResolver {
         server: String,
         lang: String,
         nowInstant: Instant = Instant.now(),
+        extraStock: Map<String, Int> = emptyMap(),
     ): List<TodayDungeonItem> {
         val today = currentServerDayOfWeek(server, nowInstant)
         val result = mutableListOf<TodayDungeonItem>()
 
         for (tws in tasks) {
             if (tws.task.completed) continue
+            val alchemy = ResourceCalculatorEngine.resolvePlannerGoalAlchemy(
+                subtasks = tws.sortedSubtasks,
+                extraStock = extraStock,
+                catalog = materials,
+                lang = lang,
+            )
             for (sub in tws.sortedSubtasks) {
                 val mat = sub.materialId?.let { materials[it] }
                 val days = when {
@@ -145,7 +170,8 @@ object TodayDungeonResolver {
                 }
                 if (days.isEmpty()) continue
                 if (today == 7 || today in days) {
-                    val isDone = sub.done || sub.current >= sub.target
+                    val coveredByAlchemy = sub.materialId != null && alchemy.byMaterialId[sub.materialId]?.missingAfterAlchemy == 0
+                    val isDone = sub.done || sub.current >= sub.target || coveredByAlchemy
                     result.add(
                         TodayDungeonItem(
                             taskId = tws.task.id,

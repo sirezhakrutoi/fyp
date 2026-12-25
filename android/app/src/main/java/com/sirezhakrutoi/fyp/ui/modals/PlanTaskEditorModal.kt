@@ -53,9 +53,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sirezhakrutoi.fyp.data.local.AccountCharacterEntity
+import com.sirezhakrutoi.fyp.data.local.ArtifactSlotPlan
+import com.sirezhakrutoi.fyp.data.local.GoalMeta
 import com.sirezhakrutoi.fyp.data.local.PlannerSubtaskEntity
 import com.sirezhakrutoi.fyp.data.local.PlannerTaskWithSubtasks
 import com.sirezhakrutoi.fyp.data.local.TravelerProfileEntity
+import com.sirezhakrutoi.fyp.data.local.WeaponBuildMeta
 import com.sirezhakrutoi.fyp.data.model.ArtifactSetRecord
 import com.sirezhakrutoi.fyp.data.model.CharacterRecord
 import com.sirezhakrutoi.fyp.data.model.LoadedDataset
@@ -84,6 +87,7 @@ data class PlannerGoalDraft(
     val characterId: String?,
     val weaponId: String?,
     val artifactSetIds: List<String>,
+    val goalMetaJson: String = "",
     val estimatedResin: Int,
     val subtasks: List<PlannerSubtaskEntity>,
 )
@@ -95,6 +99,8 @@ private data class DraftSubtask(
     val target: String = "1",
     val materialId: String? = null,
     val dungeonDaysCsv: String = "",
+    val sourceGroup: String = "",
+    val weeklyCollectedWeekKey: String = "",
 )
 
 private enum class EditorPickerKind { CHARACTER, WEAPON, ARTIFACT_SET, MATERIAL }
@@ -119,6 +125,7 @@ fun PlanTaskEditorModal(
     }
     val artifactSets = dataset.artifactSets
     val accCharsById = remember(accountCharacters) { accountCharacters.associateBy { it.characterId } }
+    val existingMeta = remember(existing) { existing?.task?.parsedMeta() ?: GoalMeta() }
 
     val initialIsGame = remember(existing) {
         if (existing == null) true
@@ -153,24 +160,37 @@ fun PlanTaskEditorModal(
         }
     }
 
-    // Character / Weapon level & talent builders
-    var curLevel by remember { mutableIntStateOf(1) }
-    var curAscended by remember { mutableStateOf(false) }
-    var tgtLevel by remember { mutableIntStateOf(90) }
-    var tgtAscended by remember { mutableStateOf(false) }
-    var curT1 by remember { mutableIntStateOf(1) }
-    var curT2 by remember { mutableIntStateOf(1) }
-    var curT3 by remember { mutableIntStateOf(1) }
-    var tgtT1 by remember { mutableIntStateOf(1) }
-    var tgtT2 by remember { mutableIntStateOf(9) }
-    var tgtT3 by remember { mutableIntStateOf(9) }
-    var weaponCurLevel by remember { mutableIntStateOf(1) }
-    var weaponTgtLevel by remember { mutableIntStateOf(90) }
-    var includeWeaponMats by remember { mutableStateOf(false) }
-    var artifactRunsTarget by remember { mutableStateOf("20") }
+    // Character / Weapon level & talent builders (initialized from saved GoalMeta!)
+    var curLevel by remember { mutableIntStateOf(existingMeta.currentLevel?.coerceIn(1, 90) ?: 1) }
+    var curAscended by remember { mutableStateOf(existingMeta.currentAscended) }
+    var tgtLevel by remember { mutableIntStateOf(existingMeta.targetLevel?.coerceIn(1, 90) ?: 90) }
+    var tgtAscended by remember { mutableStateOf(existingMeta.targetAscended) }
+    var curT1 by remember { mutableIntStateOf(existingMeta.currentTalents?.getOrNull(0)?.coerceIn(1, 10) ?: 1) }
+    var curT2 by remember { mutableIntStateOf(existingMeta.currentTalents?.getOrNull(1)?.coerceIn(1, 10) ?: 1) }
+    var curT3 by remember { mutableIntStateOf(existingMeta.currentTalents?.getOrNull(2)?.coerceIn(1, 10) ?: 1) }
+    var tgtT1 by remember { mutableIntStateOf(existingMeta.targetTalents?.getOrNull(0)?.coerceIn(1, 10) ?: 1) }
+    var tgtT2 by remember { mutableIntStateOf(existingMeta.targetTalents?.getOrNull(1)?.coerceIn(1, 10) ?: 9) }
+    var tgtT3 by remember { mutableIntStateOf(existingMeta.targetTalents?.getOrNull(2)?.coerceIn(1, 10) ?: 9) }
+
+    val initWeaponUpgrade = existingMeta.weaponBuild?.needsUpgrade
+        ?: (existing?.subtasks?.any { it.sourceGroup == "weapon" } == true && existing.task.category == "characters")
+    var includeWeaponMats by remember { mutableStateOf(initWeaponUpgrade) }
+    var weaponCurLevel by remember { mutableIntStateOf(existingMeta.weaponBuild?.currentLevel?.coerceIn(1, 90) ?: 1) }
+    var weaponCurAscended by remember { mutableStateOf(existingMeta.weaponBuild?.currentAscended ?: false) }
+    var weaponTgtLevel by remember { mutableIntStateOf(existingMeta.weaponBuild?.targetLevel?.coerceIn(1, 90) ?: 90) }
+    var weaponTgtAscended by remember { mutableStateOf(existingMeta.weaponBuild?.targetAscended ?: false) }
+
+    var artifactNote by remember { mutableStateOf(existingMeta.artifactNote) }
+    var artifactRunsTarget by remember {
+        mutableStateOf(
+            if (existing?.task?.category == "artifacts") {
+                existing.sortedSubtasks.firstOrNull()?.target?.toString() ?: "0"
+            } else "0",
+        )
+    }
     var calcMaterialsDirty by remember { mutableStateOf(existing == null) }
 
-    // Manual / Custom subtasks
+    // Manual / Custom subtasks (preserve sourceGroup and weeklyCollectedWeekKey!)
     val draftSubs = remember {
         mutableStateListOf<DraftSubtask>().apply {
             existing?.sortedSubtasks?.forEach { s ->
@@ -182,6 +202,8 @@ fun PlanTaskEditorModal(
                         target = s.target.toString(),
                         materialId = s.materialId,
                         dungeonDaysCsv = s.dungeonDaysCsv,
+                        sourceGroup = s.sourceGroup,
+                        weeklyCollectedWeekKey = s.weeklyCollectedWeekKey,
                     ),
                 )
             }
@@ -204,8 +226,12 @@ fun PlanTaskEditorModal(
         unfocusedTextColor = FypColors.TextPrimary,
     )
 
-    // Helper: compute auto materials for current Game Goal selections
+    // Helper: compute auto materials for current Game Goal selections (keeping weapon subtasks tagged sourceGroup="weapon"!)
     fun previewGameBuild(): Pair<Int, List<PlannerSubtaskEntity>> {
+        val existingByGroupMat = existing?.sortedSubtasks
+            ?.filter { !it.materialId.isNullOrBlank() }
+            ?.associateBy { "${it.sourceGroup}:${it.materialId}" }
+            .orEmpty()
         val existingByMat = existing?.sortedSubtasks
             ?.filter { !it.materialId.isNullOrBlank() }
             ?.associateBy { it.materialId!! }
@@ -227,7 +253,7 @@ fun PlanTaskEditorModal(
                     displayNameOverride = selectedCharName,
                 )
                 var totalResin = charCalc.estimatedResin
-                val mergedSubs = linkedMapOf<String, PlannerSubtaskEntity>()
+                val generated = mutableListOf<PlannerSubtaskEntity>()
                 ResourceCalculatorEngine.toPlannerGoal(
                     result = charCalc,
                     category = "characters",
@@ -235,12 +261,16 @@ fun PlanTaskEditorModal(
                     weaponId = selectedWeaponId,
                     sortOrder = 0,
                     lang = lang,
+                    sourceGroup = "character",
                 ).second.forEach { s ->
-                    val mid = s.materialId ?: s.id
-                    val prev = s.materialId?.let { existingByMat[it] }
-                    mergedSubs[mid] = s.copy(
-                        current = prev?.current ?: 0,
-                        done = prev?.done ?: false,
+                    val prev = s.materialId?.let { mid -> existingByGroupMat["character:$mid"] ?: existingByMat[mid] }
+                    val cur = prev?.current ?: 0
+                    generated.add(
+                        s.copy(
+                            current = cur,
+                            done = (prev?.done == true) || cur >= s.target,
+                            weeklyCollectedWeekKey = prev?.weeklyCollectedWeekKey.orEmpty(),
+                        ),
                     )
                 }
                 if (includeWeaponMats && selectedWeapon != null) {
@@ -250,6 +280,8 @@ fun PlanTaskEditorModal(
                         targetLevel = weaponTgtLevel,
                         materialsCatalog = dataset.materials,
                         lang = lang,
+                        currentAscended = weaponCurAscended,
+                        targetAscended = weaponTgtAscended,
                     )
                     totalResin += wCalc.estimatedResin
                     ResourceCalculatorEngine.toPlannerGoal(
@@ -259,18 +291,20 @@ fun PlanTaskEditorModal(
                         weaponId = selectedWeapon.id,
                         sortOrder = 0,
                         lang = lang,
+                        sourceGroup = "weapon",
                     ).second.forEach { s ->
-                        val mid = s.materialId ?: s.id
-                        val curSub = mergedSubs[mid]
-                        if (curSub != null) {
-                            mergedSubs[mid] = curSub.copy(target = curSub.target + s.target)
-                        } else {
-                            val prev = s.materialId?.let { existingByMat[it] }
-                            mergedSubs[mid] = s.copy(current = prev?.current ?: 0, done = prev?.done ?: false)
-                        }
+                        val prev = s.materialId?.let { mid -> existingByGroupMat["weapon:$mid"] }
+                        val cur = prev?.current ?: 0
+                        generated.add(
+                            s.copy(
+                                current = cur,
+                                done = (prev?.done == true) || cur >= s.target,
+                                weeklyCollectedWeekKey = prev?.weeklyCollectedWeekKey.orEmpty(),
+                            ),
+                        )
                     }
                 }
-                totalResin to mergedSubs.values.toList()
+                totalResin to generated
             }
             1 -> {
                 val w = selectedWeapon ?: return 0 to emptyList()
@@ -290,34 +324,44 @@ fun PlanTaskEditorModal(
                     weaponId = w.id,
                     sortOrder = 0,
                     lang = lang,
+                    sourceGroup = "weapon",
                 ).second.map { s ->
                     val prev = s.materialId?.let { existingByMat[it] }
-                    s.copy(current = prev?.current ?: 0, done = prev?.done ?: false)
+                    val cur = prev?.current ?: 0
+                    s.copy(
+                        current = cur,
+                        done = (prev?.done == true) || cur >= s.target,
+                        weeklyCollectedWeekKey = prev?.weeklyCollectedWeekKey.orEmpty(),
+                    )
                 }
                 wCalc.estimatedResin to subs
             }
             else -> {
-                val runs = (artifactRunsTarget.toIntOrNull() ?: 20).coerceIn(1, 500)
-                val resin = runs * 20
-                val setNames = selectedArtifactIds.mapNotNull { dataset.artifactSetById(it)?.localizedName(lang) }
-                val stepTitle = if (setNames.isNotEmpty()) {
-                    if (ru) "Фарм данжа: ${setNames.joinToString(" + ")}" else "Domain runs: ${setNames.joinToString(" + ")}"
+                val runs = (artifactRunsTarget.toIntOrNull() ?: 0).coerceIn(0, 500)
+                if (runs <= 0) {
+                    0 to emptyList()
                 } else {
-                    if (ru) "Заходы в данж артефактов" else "Artifact domain runs"
+                    val resin = runs * 20
+                    val setNames = selectedArtifactIds.mapNotNull { dataset.artifactSetById(it)?.localizedName(lang) }
+                    val stepTitle = if (setNames.isNotEmpty()) {
+                        if (ru) "Заходы в данж: ${setNames.joinToString(" + ")}" else "Domain runs: ${setNames.joinToString(" + ")}"
+                    } else {
+                        if (ru) "Заходы в данж артефактов" else "Artifact domain runs"
+                    }
+                    val prev = existing?.sortedSubtasks?.firstOrNull()
+                    resin to listOf(
+                        PlannerSubtaskEntity(
+                            id = prev?.id ?: UUID.randomUUID().toString(),
+                            taskId = existing?.task?.id ?: "",
+                            title = stepTitle,
+                            current = prev?.current ?: 0,
+                            target = runs,
+                            done = prev?.done ?: false,
+                            materialId = null,
+                            sortOrder = 0,
+                        ),
+                    )
                 }
-                val prev = existing?.sortedSubtasks?.firstOrNull()
-                resin to listOf(
-                    PlannerSubtaskEntity(
-                        id = prev?.id ?: UUID.randomUUID().toString(),
-                        taskId = existing?.task?.id ?: "",
-                        title = stepTitle,
-                        current = prev?.current ?: 0,
-                        target = runs,
-                        done = prev?.done ?: false,
-                        materialId = null,
-                        sortOrder = 0,
-                    ),
-                )
             }
         }
     }
@@ -471,32 +515,30 @@ fun PlanTaskEditorModal(
                             onClick = { activePicker = EditorPickerKind.WEAPON },
                         )
                         if (selectedWeapon != null) {
-                            Spacer(Modifier.height(5.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(FypColors.Surface)
-                                    .clickable {
-                                        includeWeaponMats = !includeWeaponMats
+                            Spacer(Modifier.height(6.dp))
+                            FypSegmentBar(
+                                items = if (ru) listOf("Уже готово", "Нужно прокачивать") else listOf("Already ready", "Needs upgrade"),
+                                selectedIndex = if (includeWeaponMats) 1 else 0,
+                                onSelect = { idx ->
+                                    includeWeaponMats = (idx == 1)
+                                    calcMaterialsDirty = true
+                                },
+                            )
+                            if (includeWeaponMats) {
+                                Spacer(Modifier.height(6.dp))
+                                CompactLevelRow(
+                                    curLevel = weaponCurLevel,
+                                    curAscended = weaponCurAscended,
+                                    tgtLevel = weaponTgtLevel,
+                                    tgtAscended = weaponTgtAscended,
+                                    ru = ru,
+                                    onChange = { cl, ca, tl, ta ->
+                                        weaponCurLevel = cl
+                                        weaponCurAscended = ca
+                                        weaponTgtLevel = tl
+                                        weaponTgtAscended = ta
                                         calcMaterialsDirty = true
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = if (ru) "Добавить материалы прокачки оружия ($weaponCurLevel→$weaponTgtLevel)"
-                                    else "Include weapon upgrade materials ($weaponCurLevel→$weaponTgtLevel)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = FypColors.TextSecondary,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = if (includeWeaponMats) FypColors.SemOk else FypColors.TextMuted,
-                                    modifier = Modifier.size(16.dp),
+                                    },
                                 )
                             }
                         }
@@ -530,6 +572,22 @@ fun PlanTaskEditorModal(
                             onAddClick = { activePicker = EditorPickerKind.ARTIFACT_SET },
                             onRemove = { selectedArtifactIds.remove(it) },
                         )
+                        if (selectedArtifactIds.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = artifactNote,
+                                onValueChange = { artifactNote = it },
+                                label = {
+                                    Text(
+                                        if (ru) "Желаемые статы сета (напр. КШ/КУ, ВЭ, АТК%)"
+                                        else "Desired stats (e.g. CRIT, ER, ATK%)",
+                                    )
+                                },
+                                singleLine = true,
+                                colors = fieldColors,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
 
@@ -562,7 +620,7 @@ fun PlanTaskEditorModal(
                 }
 
                 else -> {
-                    // Standalone Artifact Set Goal
+                    // Standalone Artifact Set Goal (5-slot interactive checklist + optional domain runs target)
                     Text(
                         text = if (ru) "Выберите сет артефактов (1 для 4 кусков или 2 для 2+2)" else "Pick artifact set (1 for 4pc or 2 for 2+2)",
                         style = MaterialTheme.typography.labelMedium,
@@ -578,9 +636,31 @@ fun PlanTaskEditorModal(
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
+                        value = artifactNote,
+                        onValueChange = { artifactNote = it },
+                        label = {
+                            Text(
+                                if (ru) "Желаемые мейнстаты/сабстаты (напр. Часы АТК%, Кубок Крио, КШ/КУ)"
+                                else "Desired main/substats (e.g. ATK% Sands, Cryo Goblet, CRIT)",
+                            )
+                        },
+                        singleLine = true,
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
                         value = artifactRunsTarget,
-                        onValueChange = { artifactRunsTarget = it.filter { ch -> ch.isDigit() }.take(3) },
-                        label = { Text(if (ru) "Цель заходов в данж (по 20 смолы)" else "Target domain runs (20 resin each)") },
+                        onValueChange = {
+                            artifactRunsTarget = it.filter { ch -> ch.isDigit() }.take(3)
+                            calcMaterialsDirty = true
+                        },
+                        label = {
+                            Text(
+                                if (ru) "Заходов в данж (опционально; 0 = чеклист 5 слотов)"
+                                else "Domain runs target (optional; 0 = 5-slot checklist)",
+                            )
+                        },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         colors = fieldColors,
@@ -619,19 +699,24 @@ fun PlanTaskEditorModal(
                 val (estResin, previewSubs) = remember(
                     gameSubMode, selectedCharId, selectedWeaponId, selectedArtifactIds.toList(),
                     curLevel, curAscended, tgtLevel, tgtAscended, curT1, curT2, curT3, tgtT1, tgtT2, tgtT3,
-                    includeWeaponMats, weaponCurLevel, weaponTgtLevel, artifactRunsTarget,
+                    includeWeaponMats, weaponCurLevel, weaponCurAscended, weaponTgtLevel, weaponTgtAscended, artifactRunsTarget,
                 ) { previewGameBuild() }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = if (ru) "Автоматически добавится материалов: ${previewSubs.size} · ~$estResin смолы"
-                    else "Auto-calculated materials: ${previewSubs.size} · ~$estResin resin",
+                    text = if (gameSubMode == 2 && previewSubs.isEmpty()) {
+                        if (ru) "В карточке откроется интерактивный чеклист из 5 слотов артефактов"
+                        else "Card will show interactive 5-slot artifact checklist"
+                    } else {
+                        if (ru) "Автоматически добавится материалов: ${previewSubs.size} · ~$estResin смолы"
+                        else "Auto-calculated materials: ${previewSubs.size} · ~$estResin resin"
+                    },
                     style = MaterialTheme.typography.labelSmall.tnum(),
                     color = FypColors.Gold,
                 )
             }
 
-            // Show manually added extra DB materials (if any)
-            if (draftSubs.isNotEmpty() && (existing != null && !calcMaterialsDirty || draftSubs.any { it.materialId != null })) {
+            // Show existing/extra materials (and preserve manual steps if editing an imported goal)
+            if (draftSubs.isNotEmpty() && ((existing != null && !calcMaterialsDirty) || draftSubs.any { it.materialId != null })) {
                 Spacer(Modifier.height(6.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     draftSubs.forEachIndexed { idx, sub ->
@@ -659,11 +744,11 @@ fun PlanTaskEditorModal(
                             )
                             OutlinedTextField(
                                 value = sub.target,
-                                onValueChange = { v -> draftSubs[idx] = sub.copy(target = v.filter { ch -> ch.isDigit() }.take(4)) },
+                                onValueChange = { v -> draftSubs[idx] = sub.copy(target = v.filter { ch -> ch.isDigit() }.take(8)) },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 colors = fieldColors,
-                                modifier = Modifier.width(72.dp),
+                                modifier = Modifier.width(86.dp),
                             )
                             IconButton(onClick = { draftSubs.removeAt(idx) }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Rounded.DeleteOutline, null, tint = FypColors.SemDanger, modifier = Modifier.size(18.dp))
@@ -809,22 +894,26 @@ fun PlanTaskEditorModal(
             text = if (ru) "Сохранить цель" else "Save Goal",
             enabled = canSave,
             onClick = {
+                val existingSubById = existing?.subtasks?.associateBy { it.id }.orEmpty()
                 if (editorMode == 1) {
                     val manualSubs = draftSubs
                         .filter { it.title.isNotBlank() }
                         .mapIndexed { idx, d ->
                             val tgt = (d.target.toIntOrNull() ?: 1).coerceAtLeast(1)
                             val cur = (d.current.toIntOrNull() ?: 0).coerceAtLeast(0)
+                            val prevDone = existingSubById[d.id]?.done == true && cur == existingSubById[d.id]?.current
                             PlannerSubtaskEntity(
                                 id = d.id,
                                 taskId = existing?.task?.id ?: "",
                                 title = d.title.trim(),
                                 current = cur,
                                 target = tgt,
-                                done = cur >= tgt,
+                                done = prevDone || cur >= tgt,
                                 materialId = null,
                                 dungeonDaysCsv = "",
                                 sortOrder = idx,
+                                sourceGroup = d.sourceGroup,
+                                weeklyCollectedWeekKey = d.weeklyCollectedWeekKey,
                             )
                         }
                     onSave(
@@ -833,10 +922,11 @@ fun PlanTaskEditorModal(
                             title = effectiveTitle,
                             notes = notes.trim(),
                             priority = priority,
-                            category = "personal",
+                            category = if (existing?.task?.category == "content") "content" else "personal",
                             characterId = null,
                             weaponId = null,
                             artifactSetIds = emptyList(),
+                            goalMetaJson = existing?.task?.goalMetaJson.orEmpty(),
                             estimatedResin = 0,
                             subtasks = manualSubs,
                         ),
@@ -847,41 +937,100 @@ fun PlanTaskEditorModal(
                         1 -> "weapons"
                         else -> "artifacts"
                     }
+                    val hasArtifactChecklist = (gameSubMode == 0 && selectedArtifactIds.isNotEmpty()) || gameSubMode == 2
+                    val savedSlots: List<ArtifactSlotPlan> = if (hasArtifactChecklist) {
+                        existingMeta.normalizedArtifactSlots()
+                    } else {
+                        emptyList()
+                    }
+                    val savedWeaponBuild: WeaponBuildMeta? = if (gameSubMode == 0 && selectedWeaponId != null) {
+                        WeaponBuildMeta(
+                            needsUpgrade = includeWeaponMats,
+                            currentLevel = weaponCurLevel,
+                            currentAscended = weaponCurAscended,
+                            targetLevel = weaponTgtLevel,
+                            targetAscended = weaponTgtAscended,
+                        )
+                    } else null
+                    val savedMeta = GoalMeta(
+                        currentLevel = if (gameSubMode in 0..1) curLevel else null,
+                        currentAscended = if (gameSubMode in 0..1) curAscended else false,
+                        targetLevel = if (gameSubMode in 0..1) tgtLevel else null,
+                        targetAscended = if (gameSubMode in 0..1) tgtAscended else false,
+                        highCapTarget = if (gameSubMode == 0) existingMeta.highCapTarget else 90,
+                        currentTalents = if (gameSubMode == 0) listOf(curT1, curT2, curT3) else null,
+                        targetTalents = if (gameSubMode == 0) listOf(tgtT1, tgtT2, tgtT3) else null,
+                        weaponBuild = savedWeaponBuild,
+                        artifactSlots = savedSlots,
+                        artifactNote = if (hasArtifactChecklist) artifactNote.trim() else "",
+                    )
+
                     val (estResin, finalSubs) = if (existing != null && !calcMaterialsDirty) {
                         val kept = draftSubs.mapIndexed { idx, d ->
                             val tgt = (d.target.toIntOrNull() ?: 1).coerceAtLeast(1)
                             val cur = (d.current.toIntOrNull() ?: 0).coerceAtLeast(0)
+                            val prev = existingSubById[d.id]
                             PlannerSubtaskEntity(
                                 id = d.id,
                                 taskId = existing.task.id,
                                 title = d.title.trim(),
                                 current = cur,
                                 target = tgt,
-                                done = cur >= tgt,
+                                done = (prev?.done == true && cur == prev.current) || cur >= tgt,
                                 materialId = d.materialId,
                                 dungeonDaysCsv = d.dungeonDaysCsv,
                                 sortOrder = idx,
+                                sourceGroup = d.sourceGroup,
+                                weeklyCollectedWeekKey = d.weeklyCollectedWeekKey,
                             )
                         }
                         existing.task.estimatedResin to kept
                     } else {
                         val (autoResin, autoSubs) = previewGameBuild()
                         val merged = linkedMapOf<String, PlannerSubtaskEntity>()
-                        autoSubs.forEach { s -> merged[s.materialId ?: s.id] = s }
+                        autoSubs.forEach { s ->
+                            val key = if (s.materialId != null) "${s.sourceGroup}:${s.materialId}" else s.id
+                            merged[key] = s
+                        }
+                        val autoMatIds = autoSubs.mapNotNull { it.materialId }.toSet()
                         // Merge any extra DB materials added via "+ Материал из базы"
-                        draftSubs.filter { it.materialId != null && it.materialId !in merged }.forEach { extra ->
+                        draftSubs.filter { it.materialId != null && it.materialId !in autoMatIds }.forEach { extra ->
                             val tgt = (extra.target.toIntOrNull() ?: 1).coerceAtLeast(1)
                             val cur = (extra.current.toIntOrNull() ?: 0).coerceAtLeast(0)
-                            merged[extra.materialId!!] = PlannerSubtaskEntity(
+                            val prev = existingSubById[extra.id]
+                            val key = "${extra.sourceGroup}:${extra.materialId}"
+                            merged[key] = PlannerSubtaskEntity(
                                 id = extra.id,
                                 taskId = existing?.task?.id ?: "",
                                 title = extra.title,
                                 current = cur,
                                 target = tgt,
-                                done = cur >= tgt,
+                                done = (prev?.done == true && cur == prev.current) || cur >= tgt,
                                 materialId = extra.materialId,
                                 dungeonDaysCsv = extra.dungeonDaysCsv,
+                                sourceGroup = extra.sourceGroup,
+                                weeklyCollectedWeekKey = extra.weeklyCollectedWeekKey,
                             )
+                        }
+                        // Preserve any manual non-material subtasks when editing Character/Weapon goals
+                        if (gameSubMode != 2) {
+                            draftSubs.filter { it.materialId == null && it.title.isNotBlank() }.forEach { manual ->
+                                val tgt = (manual.target.toIntOrNull() ?: 1).coerceAtLeast(1)
+                                val cur = (manual.current.toIntOrNull() ?: 0).coerceAtLeast(0)
+                                val prev = existingSubById[manual.id]
+                                merged[manual.id] = PlannerSubtaskEntity(
+                                    id = manual.id,
+                                    taskId = existing?.task?.id ?: "",
+                                    title = manual.title.trim(),
+                                    current = cur,
+                                    target = tgt,
+                                    done = (prev?.done == true && cur == prev.current) || cur >= tgt,
+                                    materialId = null,
+                                    dungeonDaysCsv = "",
+                                    sourceGroup = manual.sourceGroup,
+                                    weeklyCollectedWeekKey = manual.weeklyCollectedWeekKey,
+                                )
+                            }
                         }
                         autoResin to merged.values.mapIndexed { idx, s -> s.copy(sortOrder = idx) }
                     }
@@ -896,6 +1045,7 @@ fun PlanTaskEditorModal(
                             characterId = if (gameSubMode == 0) selectedCharId else null,
                             weaponId = if (gameSubMode == 0 || gameSubMode == 1) selectedWeaponId else null,
                             artifactSetIds = if (gameSubMode == 0 || gameSubMode == 2) selectedArtifactIds.toList() else emptyList(),
+                            goalMetaJson = savedMeta.toJson(),
                             estimatedResin = estResin,
                             subtasks = finalSubs,
                         ),

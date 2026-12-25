@@ -1,16 +1,25 @@
 package com.sirezhakrutoi.fyp.domain
 
+import com.sirezhakrutoi.fyp.data.local.ArtifactSlotPlan
+import com.sirezhakrutoi.fyp.data.local.GoalMeta
 import com.sirezhakrutoi.fyp.data.local.PlannerSubtaskEntity
 import com.sirezhakrutoi.fyp.data.local.PlannerTaskEntity
 import com.sirezhakrutoi.fyp.data.local.PlannerTaskWithSubtasks
+import com.sirezhakrutoi.fyp.data.local.WeaponBuildMeta
 import com.sirezhakrutoi.fyp.data.model.ArtifactSetRecord
 import com.sirezhakrutoi.fyp.data.model.CharacterRecord
 import com.sirezhakrutoi.fyp.data.model.LoadedDataset
 import com.sirezhakrutoi.fyp.data.model.MaterialRecord
 import com.sirezhakrutoi.fyp.data.model.WeaponRecord
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.time.Instant
 import java.util.UUID
 import kotlin.math.max
@@ -18,100 +27,158 @@ import kotlin.math.min
 
 @Serializable
 data class PlanDocumentDto(
-    val format: String = "fyp-plan-v1",
+    val format: String,
     val exportedAt: String? = null,
-    val tasks: List<PlanTaskDto> = emptyList(),
+    val tasks: List<PlanTaskDto>,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class PlanTaskDto(
     val id: String? = null,
     val title: String,
-    val notes: String = "",
-    val priority: String = "P2",
-    val category: String = "characters",
-    val sortOrder: Int = 0,
-    val completed: Boolean = false,
+    val notes: String? = null,
+    @EncodeDefault val priority: String = "P2",
+    @EncodeDefault val category: String = "characters",
+    val sortOrder: Int? = null,
+    val completed: Boolean? = null,
     val characterId: String? = null,
     val characterName: String? = null,
     val weaponId: String? = null,
     val weaponName: String? = null,
+    val weaponBuild: WeaponBuildMeta? = null,
     val artifactSetId: String? = null,
-    val artifactSetIds: List<String> = emptyList(),
+    val artifactSetIds: List<String>? = null,
     val artifactSetName: String? = null,
-    val artifactSetNames: List<String> = emptyList(),
+    val artifactSetNames: List<String>? = null,
+    val artifactSlots: List<ArtifactSlotPlan>? = null,
+    val artifactNote: String? = null,
     val currentLevel: Int? = null,
     val targetLevel: Int? = null,
-    val currentAscended: Boolean = false,
-    val targetAscended: Boolean = false,
+    val currentAscended: Boolean? = null,
+    val targetAscended: Boolean? = null,
+    val highCapTarget: Int? = null,
     val currentTalents: List<Int>? = null,
     val targetTalents: List<Int>? = null,
-    val estimatedResin: Int = 0,
-    val subtasks: List<PlanSubtaskDto> = emptyList(),
+    val materialStocks: Map<String, Int>? = null,
+    val estimatedResin: Int? = null,
+    val subtasks: List<PlanSubtaskDto>? = null,
 )
 
 @Serializable
 data class PlanSubtaskDto(
     val title: String,
-    val current: Int = 0,
-    val target: Int = 1,
-    val done: Boolean = false,
+    val current: Int? = null,
+    val target: Int? = null,
+    val done: Boolean? = null,
     val materialId: String? = null,
-    val dungeonDays: List<Int> = emptyList(),
+    val dungeonDays: List<Int>? = null,
+    val sourceGroup: String? = null,
+)
+
+data class PlanImportOutcome(
+    val tasks: List<Pair<PlannerTaskEntity, List<PlannerSubtaskEntity>>>,
+    val extraMaterialStocks: Map<String, Int>,
+    val skippedTaskErrors: List<String>,
+    val warnings: List<String>,
 )
 
 /**
- * Import & Export codec for `fyp-plan-v1` JSON (matches `skills/fyp-planner/schema.json`).
- *  - Tolerates JSON wrapped inside Markdown ```json ... ``` fences pasted directly from an AI chat.
- *  - Resilient database fuzzy matching for characters, weapons, artifact sets, and materials
- *    even when AI omits Yatta IDs or slightly misspells a RU/EN name.
- *  - Auto-populates domain days from database and can auto-calculate exact materials when levels/talents are supplied.
+ * Import & Export codec for `fyp-plan-v1` JSON (100% aligned with `skills/fyp-planner/schema.json`):
+ *  - Export omits all null / redundant optional fields (`explicitNulls = false`) and preserves full GoalMeta
+ *    (levels, ascensions, talents, weaponBuild, 5-slot artifact checklist) so exported files validate against schema.json.
+ *  - Import parses every task in isolation (never crashes on partial/missing optional fields), handles
+ *    weapons with targetLevel-only, characters with talents-only, unmatched character names without weapon hijack,
+ *    Traveler element+twin matching, optional `materialStocks` overlay, and preserves all manual subtasks.
  */
 object PlanJsonCodec {
 
     private val VALID_PRIORITIES = setOf("P1", "P2", "P3", "P4")
     private val VALID_CATEGORIES = setOf("characters", "weapons", "artifacts", "content", "personal")
 
-    private val json = Json {
+    @OptIn(ExperimentalSerializationApi::class)
+    private val exportJson = Json {
         ignoreUnknownKeys = true
         isLenient = true
         prettyPrint = true
-        encodeDefaults = true
+        encodeDefaults = false
+        explicitNulls = false
     }
 
-    fun exportToJson(tasksWithSubtasks: List<PlannerTaskWithSubtasks>): String {
+    private val importJson = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+
+    fun exportToJson(
+        tasksWithSubtasks: List<PlannerTaskWithSubtasks>,
+        dataset: LoadedDataset? = null,
+        extraStock: Map<String, Int> = emptyMap(),
+        currentWeekKey: String = "",
+        lang: String = "ru",
+    ): String {
         val dto = PlanDocumentDto(
             format = "fyp-plan-v1",
             exportedAt = Instant.now().toString(),
             tasks = tasksWithSubtasks.sortedBy { it.task.sortOrder }.map { tws ->
-                val artIds = tws.task.artifactSetIds()
+                val task = tws.task
+                val meta = task.parsedMeta()
+                val artIds = task.artifactSetIds()
+                val dynamicResin = if (dataset != null) {
+                    ResourceCalculatorEngine.computeRemainingGoalResin(
+                        task = task,
+                        subs = tws.sortedSubtasks,
+                        extraStock = extraStock,
+                        catalog = dataset.materials,
+                        currentWeekKey = currentWeekKey,
+                        lang = lang,
+                    ).totalRemainingResin
+                } else {
+                    task.estimatedResin
+                }
+
+                val hasMeaningfulSlots = meta.artifactSlots.any { it.state > 0 || it.desiredStat.isNotBlank() }
+
                 PlanTaskDto(
-                    id = tws.task.id,
-                    title = tws.task.title,
-                    notes = tws.task.notes,
-                    priority = tws.task.priority,
-                    category = normalizeCategory(tws.task.category),
-                    sortOrder = tws.task.sortOrder,
-                    completed = tws.task.completed,
-                    characterId = tws.task.characterId,
-                    weaponId = tws.task.weaponId,
+                    id = task.id.takeIf { it.isNotBlank() },
+                    title = task.title,
+                    notes = task.notes.takeIf { it.isNotBlank() },
+                    priority = task.priority.uppercase().takeIf { it in VALID_PRIORITIES } ?: "P2",
+                    category = normalizeCategoryForExport(task.category),
+                    sortOrder = task.sortOrder.coerceAtLeast(0),
+                    completed = task.completed.takeIf { it },
+                    characterId = task.characterId?.takeIf { it.isNotBlank() },
+                    weaponId = task.weaponId?.takeIf { it.isNotBlank() },
+                    weaponBuild = if (task.characterId != null && task.weaponId != null) meta.weaponBuild else null,
                     artifactSetId = artIds.firstOrNull(),
-                    artifactSetIds = artIds,
-                    estimatedResin = tws.task.estimatedResin,
-                    subtasks = tws.sortedSubtasks.map { s ->
+                    artifactSetIds = artIds.takeIf { it.isNotEmpty() },
+                    artifactSlots = if (hasMeaningfulSlots) meta.normalizedArtifactSlots() else null,
+                    artifactNote = meta.artifactNote.takeIf { it.isNotBlank() },
+                    currentLevel = meta.currentLevel?.coerceIn(1, 90),
+                    targetLevel = meta.targetLevel?.coerceIn(1, 90),
+                    currentAscended = meta.currentAscended.takeIf { it },
+                    targetAscended = meta.targetAscended.takeIf { it },
+                    highCapTarget = meta.highCapTarget.takeIf { it == 95 || it == 100 },
+                    currentTalents = meta.currentTalents?.takeIf { it.size == 3 },
+                    targetTalents = meta.targetTalents?.takeIf { it.size == 3 },
+                    estimatedResin = dynamicResin.takeIf { it > 0 },
+                    subtasks = tws.sortedSubtasks.takeIf { it.isNotEmpty() }?.map { s ->
+                        val days = s.dungeonDays()
                         PlanSubtaskDto(
                             title = s.title,
-                            current = s.current,
-                            target = s.target,
+                            current = s.current.coerceAtLeast(0),
+                            target = s.target.coerceAtLeast(1),
                             done = s.done,
-                            materialId = s.materialId,
-                            dungeonDays = s.dungeonDays(),
+                            materialId = s.materialId?.takeIf { it.isNotBlank() },
+                            dungeonDays = days.takeIf { it.isNotEmpty() },
+                            sourceGroup = s.sourceGroup.takeIf { it.isNotBlank() },
                         )
                     },
                 )
             },
         )
-        return json.encodeToString(dto)
+        return exportJson.encodeToString(dto)
     }
 
     fun importFromJson(
@@ -119,160 +186,400 @@ object PlanJsonCodec {
         startingSortOrder: Int = 0,
         dataset: LoadedDataset? = null,
         lang: String = "ru",
+        travelerTwin: String = "aether",
     ): Result<List<Pair<PlannerTaskEntity, List<PlannerSubtaskEntity>>>> =
-        runCatching {
-            val cleaned = stripMarkdownFence(rawInput)
-            val doc = json.decodeFromString<PlanDocumentDto>(cleaned)
-            require(doc.format == "fyp-plan-v1") { "Неверный формат плана (ожидается fyp-plan-v1)" }
-            require(doc.tasks.isNotEmpty()) { "В плане нет ни одной задачи" }
+        importDetailedFromJson(rawInput, startingSortOrder, dataset, lang, travelerTwin).map { it.tasks }
 
-            val allChars = if (dataset != null) (dataset.charactersRu + dataset.charactersEn) else emptyList()
-            val allWeapons = if (dataset != null) (dataset.weaponsRu + dataset.weaponsEn) else emptyList()
-            val allArtifacts = dataset?.artifactSets.orEmpty()
-            val materialsMap = dataset?.materials.orEmpty()
+    fun importDetailedFromJson(
+        rawInput: String,
+        startingSortOrder: Int = 0,
+        dataset: LoadedDataset? = null,
+        lang: String = "ru",
+        travelerTwin: String = "aether",
+    ): Result<PlanImportOutcome> = runCatching {
+        val cleaned = stripMarkdownFence(rawInput)
+        val rootElem = importJson.parseToJsonElement(cleaned)
+        val rootObj = rootElem as? JsonObject
+            ?: error("JSON должен быть объектом формата fyp-plan-v1")
+        val format = rootObj["format"]?.jsonPrimitive?.content.orEmpty()
+        require(format == "fyp-plan-v1") { "Неверный формат плана (ожидается fyp-plan-v1)" }
 
-            doc.tasks.mapIndexed { idx, t ->
-                require(t.title.isNotBlank()) { "Задача #${idx + 1} имеет пустой заголовок" }
-                val priority = t.priority.uppercase().takeIf { it in VALID_PRIORITIES } ?: "P2"
-                val rawCat = t.category.lowercase().takeIf { it in VALID_CATEGORIES } ?: "personal"
-                val category = normalizeCategory(rawCat)
-                val taskId = t.id?.ifBlank { null } ?: UUID.randomUUID().toString()
+        val rawTasks = rootObj["tasks"] as? JsonArray
+            ?: error("Отсутствует массив tasks")
+        require(rawTasks.isNotEmpty()) { "В плане нет ни одной задачи" }
 
-                // Resilient matching against dataset (by ID, explicit name, or title mention!)
-                val matchedChar = resolveCharacter(
-                    id = t.characterId,
-                    name = t.characterName,
-                    titleHint = if (category == "characters" || category == "artifacts") t.title else null,
-                    catalog = allChars,
+        val allChars = if (dataset != null) (dataset.charactersRu + dataset.charactersEn) else emptyList()
+        val allWeapons = if (dataset != null) (dataset.weaponsRu + dataset.weaponsEn) else emptyList()
+        val allArtifacts = dataset?.artifactSets.orEmpty()
+        val materialsMap = dataset?.materials.orEmpty()
+
+        val importedPairs = mutableListOf<Pair<PlannerTaskEntity, List<PlannerSubtaskEntity>>>()
+        val extraStocks = linkedMapOf<String, Int>()
+        val skippedErrors = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+
+        rawTasks.forEachIndexed { idx, taskElem ->
+            val singleResult = runCatching {
+                val t = importJson.decodeFromJsonElement(PlanTaskDto.serializer(), taskElem)
+                convertSingleTask(
+                    t = t,
+                    sortOrder = startingSortOrder + importedPairs.size,
+                    dataset = dataset,
+                    allChars = allChars,
+                    allWeapons = allWeapons,
+                    allArtifacts = allArtifacts,
+                    materialsMap = materialsMap,
+                    lang = lang,
+                    travelerTwin = travelerTwin,
+                    extraStocksOut = extraStocks,
+                    warningsOut = warnings,
                 )
-                val matchedWeapon = resolveWeapon(
-                    id = t.weaponId,
-                    name = t.weaponName,
-                    titleHint = if (category == "weapons") t.title else null,
-                    catalog = allWeapons,
-                )
-                val requestedArtQueries = buildList {
-                    t.artifactSetId?.takeIf { it.isNotBlank() }?.let { add(it) }
-                    t.artifactSetIds.filter { it.isNotBlank() }.forEach { add(it) }
-                    t.artifactSetName?.takeIf { it.isNotBlank() }?.let { add(it) }
-                    t.artifactSetNames.filter { it.isNotBlank() }.forEach { add(it) }
+            }
+            singleResult
+                .onSuccess { importedPairs.add(it) }
+                .onFailure { err ->
+                    skippedErrors.add("Задача #${idx + 1}: ${err.message ?: "ошибка разбора"}")
                 }
-                val matchedArtifactIds = linkedSetOf<String>()
-                for (q in requestedArtQueries) {
-                    resolveArtifactSet(q, allArtifacts)?.let { matchedArtifactIds.add(it.id) }
-                }
-                if (matchedArtifactIds.isEmpty() && category == "artifacts") {
-                    resolveArtifactSetFromTitle(t.title, allArtifacts)?.let { matchedArtifactIds.add(it.id) }
-                }
+        }
 
-                val resolvedCharId = matchedChar?.id ?: t.characterId?.ifBlank { null }
-                val resolvedWeaponId = matchedWeapon?.id ?: t.weaponId?.ifBlank { null }
-                val artIdList = matchedArtifactIds.toList().ifEmpty {
-                    (listOfNotNull(t.artifactSetId?.ifBlank { null }) + t.artifactSetIds.filter { it.isNotBlank() }).distinct()
+        require(importedPairs.isNotEmpty()) {
+            skippedErrors.firstOrNull() ?: "Не удалось импортировать ни одной задачи"
+        }
+
+        PlanImportOutcome(
+            tasks = importedPairs,
+            extraMaterialStocks = extraStocks,
+            skippedTaskErrors = skippedErrors,
+            warnings = warnings,
+        )
+    }
+
+    private fun convertSingleTask(
+        t: PlanTaskDto,
+        sortOrder: Int,
+        dataset: LoadedDataset?,
+        allChars: List<CharacterRecord>,
+        allWeapons: List<WeaponRecord>,
+        allArtifacts: List<ArtifactSetRecord>,
+        materialsMap: Map<String, MaterialRecord>,
+        lang: String,
+        travelerTwin: String,
+        extraStocksOut: MutableMap<String, Int>,
+        warningsOut: MutableList<String>,
+    ): Pair<PlannerTaskEntity, List<PlannerSubtaskEntity>> {
+        val cleanTitle = t.title.trim()
+        require(cleanTitle.isNotBlank()) { "пустой заголовок" }
+
+        val priority = t.priority.uppercase().takeIf { it in VALID_PRIORITIES } ?: "P2"
+        val rawCat = t.category.lowercase().takeIf { it in VALID_CATEGORIES } ?: "personal"
+        val category = normalizeCategory(rawCat)
+        val taskId = t.id?.trim()?.ifBlank { null } ?: UUID.randomUUID().toString()
+
+        // Resilient matching against dataset (by ID, explicit name, or title mention — with Traveler element+twin support!)
+        val matchedChar = resolveCharacter(
+            id = t.characterId,
+            name = t.characterName,
+            titleHint = if (category == "characters" || category == "artifacts") cleanTitle else null,
+            catalog = allChars,
+            travelerTwin = travelerTwin,
+        )
+        val matchedWeapon = resolveWeapon(
+            id = t.weaponId,
+            name = t.weaponName,
+            titleHint = if (category == "weapons") cleanTitle else null,
+            catalog = allWeapons,
+        )
+        val requestedArtQueries = buildList {
+            t.artifactSetId?.takeIf { it.isNotBlank() }?.let { add(it) }
+            t.artifactSetIds.orEmpty().filter { it.isNotBlank() }.forEach { add(it) }
+            t.artifactSetName?.takeIf { it.isNotBlank() }?.let { add(it) }
+            t.artifactSetNames.orEmpty().filter { it.isNotBlank() }.forEach { add(it) }
+        }
+        val matchedArtifactIds = linkedSetOf<String>()
+        for (q in requestedArtQueries) {
+            resolveArtifactSet(q, allArtifacts)?.let { matchedArtifactIds.add(it.id) }
+        }
+        if (matchedArtifactIds.isEmpty() && category == "artifacts") {
+            resolveArtifactSetFromTitle(cleanTitle, allArtifacts)?.let { matchedArtifactIds.add(it.id) }
+        }
+
+        if (category == "characters" && matchedChar == null && !t.characterName.isNullOrBlank()) {
+            warningsOut.add("Персонаж «${t.characterName}» не найден в базе")
+        }
+
+        val resolvedCharId = matchedChar?.id ?: t.characterId?.trim()?.ifBlank { null }
+        val resolvedWeaponId = matchedWeapon?.id ?: t.weaponId?.trim()?.ifBlank { null }
+        val artIdList = matchedArtifactIds.toList().ifEmpty {
+            (listOfNotNull(t.artifactSetId?.trim()?.ifBlank { null }) + t.artifactSetIds.orEmpty().map { it.trim() }.filter { it.isNotBlank() }).distinct()
+        }
+
+        // Resolve optional materialStocks overlay (ID or RU/EN material name -> owned count)
+        val resolvedStocks = linkedMapOf<String, Int>()
+        t.materialStocks.orEmpty().forEach { (k, v) ->
+            val cleanQty = v.coerceAtLeast(0)
+            val mat = resolveMaterial(k, k, materialsMap)
+            if (mat != null) {
+                resolvedStocks[mat.id] = cleanQty
+            }
+        }
+
+        // Parse partial level / talent specs safely (never crash on missing currentLevel or missing targetLevel!)
+        val hasLevelSpec = t.currentLevel != null ||
+            t.targetLevel != null ||
+            t.currentAscended == true ||
+            t.targetAscended == true ||
+            (t.highCapTarget != null && t.highCapTarget > 90)
+        val hasTalentSpec = (t.currentTalents != null && t.currentTalents.size == 3) ||
+            (t.targetTalents != null && t.targetTalents.size == 3)
+
+        val safeCurLevel = when {
+            t.currentLevel != null -> t.currentLevel.coerceIn(1, 90)
+            hasLevelSpec -> 1
+            else -> null
+        }
+        val safeTgtLevel = when {
+            t.targetLevel != null -> t.targetLevel.coerceIn(safeCurLevel ?: 1, 90)
+            t.currentLevel != null && t.targetAscended == true -> t.currentLevel.coerceIn(1, 90)
+            hasLevelSpec -> maxOf(safeCurLevel ?: 1, 90)
+            else -> null
+        }
+        val safeCurAsc = t.currentAscended == true
+        val safeTgtAsc = t.targetAscended == true
+        val safeHighCap = when (t.highCapTarget) {
+            95, 100 -> t.highCapTarget
+            else -> 90
+        }
+        val safeCurTalents = t.currentTalents?.takeIf { it.size == 3 }?.map { it.coerceIn(1, 10) }
+        val safeTgtTalents = t.targetTalents?.takeIf { it.size == 3 }?.map { it.coerceIn(1, 10) }
+
+        val safeWeaponBuild: WeaponBuildMeta? = when {
+            category == "characters" && resolvedWeaponId != null -> {
+                val wb = t.weaponBuild
+                if (wb != null) {
+                    val wc = wb.currentLevel.coerceIn(1, 90)
+                    val wt = wb.targetLevel.coerceIn(wc, 90)
+                    wb.copy(currentLevel = wc, targetLevel = wt)
+                } else {
+                    WeaponBuildMeta(needsUpgrade = false, currentLevel = 90, targetLevel = 90)
                 }
+            }
+            else -> null
+        }
 
-                var estimatedResin = t.estimatedResin.coerceAtLeast(0)
+        val normalizedArtSlots = when {
+            !t.artifactSlots.isNullOrEmpty() -> GoalMeta(artifactSlots = t.artifactSlots).normalizedArtifactSlots()
+            category == "artifacts" || artIdList.isNotEmpty() -> GoalMeta.defaultArtifactSlots()
+            else -> emptyList()
+        }
 
-                // Build subtasks: if explicit subtasks provided, resolve materials & dungeon days from DB;
-                // if subtasks are empty AND levels/talents are provided for a matched character/weapon, auto-calculate from DB!
-                val subs: List<PlannerSubtaskEntity> = if (t.subtasks.isEmpty() && dataset != null && (t.targetLevel != null || t.targetTalents != null)) {
-                    val autoCalc = when {
-                        matchedChar != null -> {
-                            val charInLang = dataset.characters(lang, true).firstOrNull { it.id == matchedChar.id } ?: matchedChar
-                            val curT = t.currentTalents?.takeIf { it.size == 3 }?.let { Triple(it[0], it[1], it[2]) } ?: Triple(1, 1, 1)
-                            val tgtT = t.targetTalents?.takeIf { it.size == 3 }?.let { Triple(it[0], it[1], it[2]) } ?: Triple(1, 9, 9)
-                            ResourceCalculatorEngine.calculateCharacter(
-                                character = charInLang,
-                                currentLevel = t.currentLevel ?: 1,
-                                targetLevel = t.targetLevel ?: 90,
-                                currentTalents = curT,
-                                targetTalents = tgtT,
-                                materialsCatalog = materialsMap,
-                                lang = lang,
-                                currentAscended = t.currentAscended,
-                                targetAscended = t.targetAscended,
-                            )
-                        }
-                        matchedWeapon != null -> {
-                            val weapInLang = dataset.weapons(lang, true).firstOrNull { it.id == matchedWeapon.id } ?: matchedWeapon
-                            ResourceCalculatorEngine.calculateWeapon(
-                                weapon = weapInLang,
-                                currentLevel = t.currentLevel ?: 1,
-                                targetLevel = t.targetLevel ?: 90,
-                                materialsCatalog = materialsMap,
-                                lang = lang,
-                                currentAscended = t.currentAscended,
-                                targetAscended = t.targetAscended,
-                            )
-                        }
-                        else -> null
+        val goalMeta = GoalMeta(
+            currentLevel = safeCurLevel,
+            currentAscended = safeCurAsc,
+            targetLevel = safeTgtLevel,
+            targetAscended = safeTgtAsc,
+            highCapTarget = safeHighCap,
+            currentTalents = safeCurTalents,
+            targetTalents = safeTgtTalents,
+            weaponBuild = safeWeaponBuild,
+            artifactSlots = normalizedArtSlots,
+            artifactNote = t.artifactNote?.trim().orEmpty(),
+        )
+
+        val rawSubtasks = t.subtasks.orEmpty()
+        var estimatedResin = (t.estimatedResin ?: 0).coerceAtLeast(0)
+
+        // Auto-calculate exact materials from DB when subtasks are omitted on matched character/weapon goals!
+        // IMPORTANT: On category=="characters" with unmatched characterName (e.g. "Царица"), NEVER hijack attached weapon!
+        val subs: List<PlannerSubtaskEntity> = if (rawSubtasks.isEmpty() && dataset != null) {
+            val generated = mutableListOf<PlannerSubtaskEntity>()
+            var autoResinSum = 0
+
+            if (category == "characters" && matchedChar != null) {
+                val charInLang = dataset.characters(lang, true).firstOrNull { it.id == matchedChar.id } ?: matchedChar
+                if (hasLevelSpec || hasTalentSpec) {
+                    val calcCurL = if (hasLevelSpec) (safeCurLevel ?: 1) else 90
+                    val calcTgtL = if (hasLevelSpec) (safeTgtLevel ?: 90) else 90
+                    val calcCurAsc = if (hasLevelSpec) safeCurAsc else false
+                    val calcTgtAsc = if (hasLevelSpec) safeTgtAsc else false
+                    val calcCurT = if (hasTalentSpec) {
+                        val c = safeCurTalents ?: listOf(1, 1, 1)
+                        Triple(c[0], c[1], c[2])
+                    } else {
+                        Triple(1, 1, 1)
                     }
-                    if (autoCalc != null) {
-                        if (estimatedResin == 0) estimatedResin = autoCalc.estimatedResin
+                    val calcTgtT = if (hasTalentSpec) {
+                        val tg = safeTgtTalents ?: safeCurTalents ?: listOf(1, 9, 9)
+                        Triple(maxOf(calcCurT.first, tg[0]), maxOf(calcCurT.second, tg[1]), maxOf(calcCurT.third, tg[2]))
+                    } else {
+                        Triple(1, 1, 1)
+                    }
+                    val charCalc = ResourceCalculatorEngine.calculateCharacter(
+                        character = charInLang,
+                        currentLevel = calcCurL,
+                        targetLevel = calcTgtL,
+                        highCapTarget = safeHighCap,
+                        currentTalents = calcCurT,
+                        targetTalents = calcTgtT,
+                        materialsCatalog = materialsMap,
+                        lang = lang,
+                        currentAscended = calcCurAsc,
+                        targetAscended = calcTgtAsc,
+                    )
+                    autoResinSum += charCalc.estimatedResin
+                    generated.addAll(
                         ResourceCalculatorEngine.toPlannerGoal(
-                            result = autoCalc,
+                            result = charCalc,
                             category = category,
                             characterId = resolvedCharId,
                             weaponId = resolvedWeaponId,
-                            sortOrder = startingSortOrder + idx,
+                            sortOrder = sortOrder,
                             lang = lang,
                             priority = priority,
                             artifactSetIds = artIdList,
                             existingTaskId = taskId,
-                        ).second
-                    } else {
-                        emptyList()
-                    }
-                } else {
-                    t.subtasks.mapIndexed { sIdx, s ->
-                        val matchedMat = resolveMaterial(s.materialId, s.title, materialsMap)
-                        val resolvedMatId = matchedMat?.id ?: s.materialId?.ifBlank { null }
-                        val resolvedDays = when {
-                            matchedMat != null && matchedMat.days.isNotEmpty() -> matchedMat.days
-                            resolvedMatId != null && dataset?.dungeons?.materialDays?.get(resolvedMatId)?.isNotEmpty() == true ->
-                                dataset.dungeons.materialDays[resolvedMatId].orEmpty()
-                            else -> s.dungeonDays.filter { it in 1..7 }.distinct().sorted()
-                        }
-                        val tgt = s.target.coerceAtLeast(1)
-                        val cur = s.current.coerceAtLeast(0)
-                        PlannerSubtaskEntity(
-                            id = UUID.randomUUID().toString(),
-                            taskId = taskId,
-                            title = matchedMat?.localizedName(lang) ?: s.title.trim().ifBlank { "Шаг ${sIdx + 1}" },
-                            current = if (s.done && cur < tgt) tgt else cur,
-                            target = tgt,
-                            done = s.done || cur >= tgt,
-                            materialId = resolvedMatId,
-                            dungeonDaysCsv = resolvedDays.joinToString(","),
-                            sortOrder = sIdx,
-                        )
-                    }
+                            sourceGroup = "character",
+                        ).second,
+                    )
                 }
 
-                // Strip redundant resin notes if duplicated
-                val cleanedNotes = t.notes.trim()
-
-                val entity = PlannerTaskEntity(
-                    id = taskId,
-                    title = t.title.trim(),
-                    notes = cleanedNotes,
-                    priority = priority,
-                    category = category,
-                    sortOrder = startingSortOrder + idx,
-                    completed = t.completed,
-                    characterId = resolvedCharId,
-                    weaponId = resolvedWeaponId,
-                    artifactSetId = artIdList.firstOrNull(),
-                    artifactSetIdsCsv = artIdList.joinToString(","),
-                    estimatedResin = estimatedResin,
+                // Optional attached weapon upgrade inside character goal!
+                if (matchedWeapon != null && safeWeaponBuild?.needsUpgrade == true) {
+                    val weapInLang = dataset.weapons(lang, true).firstOrNull { it.id == matchedWeapon.id } ?: matchedWeapon
+                    val wCalc = ResourceCalculatorEngine.calculateWeapon(
+                        weapon = weapInLang,
+                        currentLevel = safeWeaponBuild.currentLevel,
+                        targetLevel = safeWeaponBuild.targetLevel,
+                        materialsCatalog = materialsMap,
+                        lang = lang,
+                        currentAscended = safeWeaponBuild.currentAscended,
+                        targetAscended = safeWeaponBuild.targetAscended,
+                    )
+                    autoResinSum += wCalc.estimatedResin
+                    val wSubs = ResourceCalculatorEngine.toPlannerGoal(
+                        result = wCalc,
+                        category = "weapons",
+                        characterId = null,
+                        weaponId = matchedWeapon.id,
+                        sortOrder = sortOrder,
+                        lang = lang,
+                        existingTaskId = taskId,
+                        sourceGroup = "weapon",
+                    ).second
+                    generated.addAll(wSubs)
+                }
+            } else if (category == "weapons" && matchedWeapon != null && hasLevelSpec) {
+                val weapInLang = dataset.weapons(lang, true).firstOrNull { it.id == matchedWeapon.id } ?: matchedWeapon
+                val wCalc = ResourceCalculatorEngine.calculateWeapon(
+                    weapon = weapInLang,
+                    currentLevel = safeCurLevel ?: 1,
+                    targetLevel = safeTgtLevel ?: 90,
+                    materialsCatalog = materialsMap,
+                    lang = lang,
+                    currentAscended = safeCurAsc,
+                    targetAscended = safeTgtAsc,
                 )
-                entity to subs
+                autoResinSum += wCalc.estimatedResin
+                generated.addAll(
+                    ResourceCalculatorEngine.toPlannerGoal(
+                        result = wCalc,
+                        category = "weapons",
+                        characterId = null,
+                        weaponId = matchedWeapon.id,
+                        sortOrder = sortOrder,
+                        lang = lang,
+                        priority = priority,
+                        existingTaskId = taskId,
+                        sourceGroup = "weapon",
+                    ).second,
+                )
             }
+
+            if (estimatedResin == 0 && autoResinSum > 0) estimatedResin = autoResinSum
+
+            // Apply materialStocks overlay to auto-calculated subtasks & record extra lower-tier stocks for 3:1 alchemy
+            val matchedInSubs = mutableSetOf<String>()
+            val stocked = generated.mapIndexed { sIdx, sub ->
+                val mid = sub.materialId
+                val stock = mid?.let { resolvedStocks[it] }
+                if (mid != null && stock != null) {
+                    matchedInSubs.add(mid)
+                    sub.copy(
+                        current = stock,
+                        done = stock >= sub.target,
+                        sortOrder = sIdx,
+                    )
+                } else {
+                    sub.copy(sortOrder = sIdx)
+                }
+            }
+            resolvedStocks.forEach { (mid, qty) ->
+                if (mid !in matchedInSubs) extraStocksOut[mid] = qty
+            }
+            stocked
+        } else {
+            // Explicit subtasks provided: ALWAYS preserve EVERY subtask (even unmatched ones with materialId == null!)
+            val matchedInSubs = mutableSetOf<String>()
+            val parsedSubs = rawSubtasks.mapIndexed { sIdx, s ->
+                val rawSubTitle = s.title.trim().ifBlank { "Шаг ${sIdx + 1}" }
+                val matchedMat = resolveMaterial(s.materialId, rawSubTitle, materialsMap)
+                val resolvedMatId = matchedMat?.id ?: s.materialId?.trim()?.ifBlank { null }
+                val resolvedDays = when {
+                    matchedMat != null && matchedMat.days.isNotEmpty() -> matchedMat.days
+                    resolvedMatId != null && dataset?.dungeons?.materialDays?.get(resolvedMatId)?.isNotEmpty() == true ->
+                        dataset.dungeons.materialDays[resolvedMatId].orEmpty()
+                    else -> s.dungeonDays.orEmpty().filter { it in 1..7 }.distinct().sorted()
+                }
+                val tgt = (s.target ?: 1).coerceAtLeast(1)
+                val stockOverride = resolvedMatId?.let { resolvedStocks[it] }
+                if (resolvedMatId != null && stockOverride != null) matchedInSubs.add(resolvedMatId)
+                val rawCur = (s.current ?: 0).coerceAtLeast(0)
+                val cur = if (rawCur == 0 && stockOverride != null) stockOverride else rawCur
+                val isDone = (s.done == true) || cur >= tgt
+                PlannerSubtaskEntity(
+                    id = UUID.randomUUID().toString(),
+                    taskId = taskId,
+                    title = matchedMat?.localizedName(lang) ?: rawSubTitle,
+                    current = if (s.done == true && cur < tgt) tgt else cur,
+                    target = tgt,
+                    done = isDone,
+                    materialId = resolvedMatId,
+                    dungeonDaysCsv = resolvedDays.joinToString(","),
+                    sortOrder = sIdx,
+                    sourceGroup = s.sourceGroup?.trim().orEmpty(),
+                )
+            }
+            resolvedStocks.forEach { (mid, qty) ->
+                if (mid !in matchedInSubs) extraStocksOut[mid] = qty
+            }
+            parsedSubs
         }
 
+        val entity = PlannerTaskEntity(
+            id = taskId,
+            title = cleanTitle,
+            notes = t.notes?.trim().orEmpty(),
+            priority = priority,
+            category = category,
+            sortOrder = sortOrder,
+            completed = t.completed == true,
+            characterId = resolvedCharId,
+            weaponId = resolvedWeaponId,
+            artifactSetId = artIdList.firstOrNull(),
+            artifactSetIdsCsv = artIdList.joinToString(","),
+            goalMetaJson = goalMeta.toJson(),
+            estimatedResin = estimatedResin,
+        )
+        return entity to subs
+    }
+
     fun normalizeCategory(raw: String): String = when (raw.lowercase()) {
-        "characters", "weapons", "artifacts" -> raw.lowercase()
-        else -> "personal" // merges legacy "content" into Notes ("personal")
+        "characters", "weapons", "artifacts", "content" -> raw.lowercase()
+        else -> "personal"
+    }
+
+    private fun normalizeCategoryForExport(raw: String): String = when (raw.lowercase()) {
+        "characters", "weapons", "artifacts", "content", "personal" -> raw.lowercase()
+        else -> "personal"
     }
 
     internal fun norm(s: String): String =
@@ -308,11 +615,37 @@ object PlanJsonCodec {
         return prev[n]
     }
 
+    private fun extractTravelerElement(text: String): String? {
+        val nt = " ${norm(text)} "
+        return when {
+            nt.contains(" крио ") || nt.contains(" cryo ") -> "cryo"
+            nt.contains(" пиро ") || nt.contains(" pyro ") -> "pyro"
+            nt.contains(" гидро ") || nt.contains(" hydro ") -> "hydro"
+            nt.contains(" дендро ") || nt.contains(" dendro ") -> "dendro"
+            nt.contains(" электро ") || nt.contains(" electro ") -> "electro"
+            nt.contains(" гео ") || nt.contains(" geo ") -> "geo"
+            nt.contains(" анемо ") || nt.contains(" anemo ") -> "anemo"
+            else -> null
+        }
+    }
+
+    private fun isTravelerQuery(text: String): Boolean {
+        val nt = " ${norm(text)} "
+        return nt.contains(" путешественник") ||
+            nt.contains(" traveler") ||
+            nt.contains(" гг ") ||
+            nt.contains(" люмин") ||
+            nt.contains(" lumine") ||
+            nt.contains(" итер") ||
+            nt.contains(" aether")
+    }
+
     private fun resolveCharacter(
         id: String?,
         name: String?,
         titleHint: String?,
         catalog: List<CharacterRecord>,
+        travelerTwin: String = "aether",
     ): CharacterRecord? {
         if (catalog.isEmpty()) return null
         if (!id.isNullOrBlank()) {
@@ -320,24 +653,41 @@ object PlanJsonCodec {
             val nId = norm(id)
             catalog.firstOrNull { norm(it.goodKey) == nId || norm(it.name) == nId }?.let { return it }
         }
+
+        // Dedicated Traveler matcher (handles "Путешественник (Крио)", "Крио ГГ", "Traveler (Cryo)", twin preference!)
+        val combinedHints = listOfNotNull(name, id, titleHint)
+        for (hint in combinedHints) {
+            if (isTravelerQuery(hint)) {
+                val el = extractTravelerElement(hint) ?: extractTravelerElement(titleHint.orEmpty())
+                val nh = " ${norm(hint)} "
+                val wantsLumine = nh.contains(" люмин") || nh.contains(" lumine") || nh.contains(" путешественниц") ||
+                    (!nh.contains(" итер") && !nh.contains(" aether") && travelerTwin == "lumine")
+                val preferredPrefix = if (wantsLumine) "10000007" else "10000005"
+                if (el != null) {
+                    catalog.firstOrNull { it.id == "$preferredPrefix-$el" }?.let { return it }
+                    catalog.firstOrNull { it.isTraveler && it.element.equals(el, ignoreCase = true) }?.let { return it }
+                }
+            }
+        }
+
         val queries = listOfNotNull(name?.takeIf { it.isNotBlank() }, id?.takeIf { it.isNotBlank() && !it.all { ch -> ch.isDigit() } })
         for (q in queries) {
             val nq = norm(q)
             if (nq.length < 2) continue
-            catalog.firstOrNull { norm(it.name) == nq || norm(it.goodKey) == nq }?.let { return it }
-            val best = catalog.maxByOrNull { max(similarity(nq, norm(it.name)), similarity(nq, norm(it.goodKey))) }
-            if (best != null && max(similarity(nq, norm(best.name)), similarity(nq, norm(best.goodKey))) >= 0.72) {
+            catalog.firstOrNull { !it.isTraveler && (norm(it.name) == nq || norm(it.goodKey) == nq) }?.let { return it }
+            val best = catalog.filter { !it.isTraveler }
+                .maxByOrNull { max(similarity(nq, norm(it.name)), similarity(nq, norm(it.goodKey))) }
+            if (best != null && max(similarity(nq, norm(best.name)), similarity(nq, norm(best.goodKey))) >= 0.74) {
                 return best
             }
         }
         if (!titleHint.isNullOrBlank()) {
             val nt = " ${norm(titleHint)} "
-            val byNameLen = catalog.sortedByDescending { norm(it.name).length }
+            val byNameLen = catalog.filter { !it.isTraveler }.sortedByDescending { norm(it.name).length }
             for (c in byNameLen) {
                 val cn = norm(c.name)
                 if (cn.length >= 4 && nt.contains(" $cn ")) return c
             }
-            // Also check stem match for Russian declensions (e.g. "Клоринду" -> "Клоринда", "Фурину" -> "Фурина")
             for (c in byNameLen) {
                 val cn = norm(c.name)
                 if (cn.length >= 5) {
@@ -422,7 +772,6 @@ object PlanJsonCodec {
         if (nq.length < 3) return null
         val values = catalog.values
         values.firstOrNull { norm(it.nameRu) == nq || norm(it.nameEn) == nq || norm(it.goodKey) == nq }?.let { return it }
-        // Substring check for exact material name inside verbose subtask title (e.g. "Вечный янтарь (Апеп)")
         val sorted = values.sortedByDescending { max(norm(it.nameRu).length, norm(it.nameEn).length) }
         for (m in sorted) {
             val mr = norm(m.nameRu)
@@ -430,7 +779,6 @@ object PlanJsonCodec {
             if (mr.length >= 6 && (nq.contains(mr) || mr.contains(nq))) return m
             if (me.length >= 6 && (nq.contains(me) || me.contains(nq))) return m
         }
-        // Fuzzy Levenshtein fallback (catches minor AI typos like "Философия о Справедливости" vs "Философия о «Справедливости»")
         var best: MaterialRecord? = null
         var bestScore = 0.0
         for (m in values) {

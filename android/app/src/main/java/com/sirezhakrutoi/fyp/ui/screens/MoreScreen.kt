@@ -491,11 +491,21 @@ fun MoreScreen(vm: FypViewModel) {
                 )
 
                 Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "FYP (ИНП) v${BuildConfig.VERSION_NAME} · 100% ${if (ru) "локально на устройстве" else "local on-device"}",
-                    style = MaterialTheme.typography.labelSmall.tnum(),
-                    color = FypColors.TextMuted,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(id = com.sirezhakrutoi.fyp.R.drawable.ic_fyp_logo),
+                        contentDescription = "FYP",
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "FYP (ИНП) v${BuildConfig.VERSION_NAME} · 100% ${if (ru) "локально на устройстве" else "local on-device"}",
+                        style = MaterialTheme.typography.labelSmall.tnum(),
+                        color = FypColors.TextMuted,
+                    )
+                }
             }
         }
 

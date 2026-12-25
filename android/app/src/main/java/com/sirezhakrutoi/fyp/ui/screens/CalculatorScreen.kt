@@ -125,6 +125,10 @@ fun CalculatorScreen(vm: FypViewModel) {
     var showEntityPicker by remember { mutableStateOf(false) }
     var inspectedMaterial by remember { mutableStateOf<CalculatorMaterialNeed?>(null) }
     var levelEditorTarget by remember { mutableStateOf<Boolean?>(null) } // false = current, true = target
+    var moraOwnedInput by remember { mutableStateOf("") }
+    val parsedOwnedMora = remember(moraOwnedInput) {
+        ResourceCalculatorEngine.parseShorthandNumber(moraOwnedInput) ?: 0
+    }
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale("ru", "RU")) }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -449,9 +453,16 @@ fun CalculatorScreen(vm: FypViewModel) {
                 }
             }
 
-            // Calculation output: Resin, Mora, EXP books (Hero's Wit + Adventurer's Exp), Materials 4-col grid + Add Goal CTA
+            // Calculation output: Resin, Mora (with shorthand k/m stock input & Ley Line estimate), EXP books, Materials grid + Add Goal CTA
             if (calcResult != null) {
                 item {
+                    val missingMoraLive = (calcResult.totalMora - parsedOwnedMora).coerceAtLeast(0)
+                    val fullMoraResin = if (calcResult.totalMora > 0) kotlin.math.ceil(calcResult.totalMora / 60_000.0).toInt() * 20 else 0
+                    val missingMoraResin = if (missingMoraLive > 0) kotlin.math.ceil(missingMoraLive / 60_000.0).toInt() * 20 else 0
+                    val adjustedResin = (calcResult.estimatedResin - fullMoraResin + missingMoraResin).coerceAtLeast(0)
+                    val adjustedDays = if (adjustedResin > 0) kotlin.math.ceil(adjustedResin / 180.0).toInt().coerceAtLeast(1) else 0
+                    val moraMat = ds.materials[ResourceCalculatorEngine.MORA_ID]
+
                     FypCard(padding = PaddingValues(12.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -460,7 +471,7 @@ fun CalculatorScreen(vm: FypViewModel) {
                             Column {
                                 Text(if (ru) "Оценка смолы" else "Est. Resin", style = MaterialTheme.typography.labelSmall, color = FypColors.TextMuted)
                                 Text(
-                                    text = "${numFmt.format(calcResult.estimatedResin)} (~${calcResult.estimatedDays} ${if (ru) "дн." else "d"})",
+                                    text = "${numFmt.format(adjustedResin)} (~$adjustedDays ${if (ru) "дн." else "d"})",
                                     style = MaterialTheme.typography.titleMedium.tnum(),
                                     color = FypColors.Gold,
                                 )
@@ -468,9 +479,58 @@ fun CalculatorScreen(vm: FypViewModel) {
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(if (ru) "Мора" else "Mora", style = MaterialTheme.typography.labelSmall, color = FypColors.TextMuted)
                                 Text(
-                                    text = numFmt.format(calcResult.totalMora),
+                                    text = if (parsedOwnedMora > 0) {
+                                        "${numFmt.format(missingMoraLive)} / ${numFmt.format(calcResult.totalMora)}"
+                                    } else {
+                                        numFmt.format(calcResult.totalMora)
+                                    },
                                     style = MaterialTheme.typography.titleSmall.tnum(),
-                                    color = FypColors.TextPrimary,
+                                    color = if (missingMoraLive == 0 && calcResult.totalMora > 0) FypColors.SemOk else FypColors.TextPrimary,
+                                )
+                                if (missingMoraResin > 0) {
+                                    Text(
+                                        text = if (ru) "Артерии: ~$missingMoraResin смолы (${missingMoraResin / 20}×)"
+                                        else "Ley Lines: ~$missingMoraResin resin (${missingMoraResin / 20}×)",
+                                        style = MaterialTheme.typography.labelSmall.tnum(),
+                                        color = FypColors.TextMuted,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (calcResult.totalMora > 0) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (moraMat != null && moraMat.iconUrl.isNotBlank()) {
+                                    RarityPortrait(moraMat.iconUrl, moraMat.rarity, moraMat.localizedName(lang), size = 32.dp)
+                                }
+                                OutlinedTextField(
+                                    value = moraOwnedInput,
+                                    onValueChange = { moraOwnedInput = it.take(16) },
+                                    label = { Text(if (ru) "Есть Моры (напр. 4.5m, 750k)" else "Owned Mora (e.g. 4.5m, 750k)") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = FypColors.SurfaceRaised,
+                                        unfocusedContainerColor = FypColors.SurfaceRaised,
+                                        focusedBorderColor = FypColors.Gold,
+                                        unfocusedBorderColor = FypColors.BorderFrame,
+                                        focusedTextColor = FypColors.TextPrimary,
+                                        unfocusedTextColor = FypColors.TextPrimary,
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (moraOwnedInput.isNotBlank() && parsedOwnedMora > 0) {
+                                Text(
+                                    text = "= ${numFmt.format(parsedOwnedMora)} ${if (ru) "Моры учтено" else "Mora applied"}",
+                                    style = MaterialTheme.typography.labelSmall.tnum(),
+                                    color = FypColors.Gold,
+                                    modifier = Modifier.padding(top = 3.dp),
                                 )
                             }
                         }
@@ -514,27 +574,53 @@ fun CalculatorScreen(vm: FypViewModel) {
                         FypParchmentButton(
                             text = if (ru) "Добавить цель в планировщик" else "Add Goal to Planner",
                             icon = Icons.Rounded.Add,
-                            onClick = { vm.addCalculationToPlanner() },
+                            onClick = { vm.addCalculationToPlanner(initialOwnedMora = parsedOwnedMora) },
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
 
-                // 4-column Rarity Material Grid (pure required totals; stock & 3:1 alchemy live inside Planner goals!)
-                if (calcResult.materials.isNotEmpty()) {
+                // 4-column Rarity Material Grid (includes Mora tile so it's visible at a glance!)
+                val gridNeeds = buildList {
+                    addAll(calcResult.materials)
+                    if (calcResult.totalMora > 0) {
+                        val m = ds.materials[ResourceCalculatorEngine.MORA_ID]
+                        add(
+                            CalculatorMaterialNeed(
+                                materialId = ResourceCalculatorEngine.MORA_ID,
+                                name = m?.localizedName(lang) ?: if (ru) "Мора" else "Mora",
+                                rarity = m?.rarity ?: 3,
+                                category = "currency",
+                                iconUrl = m?.iconUrl ?: "https://gi.yatta.moe/assets/UI/UI_ItemIcon_202.png",
+                                requiredTotal = calcResult.totalMora,
+                                ownedDirect = parsedOwnedMora,
+                                craftedFromLower = 0,
+                                missingAfterAlchemy = (calcResult.totalMora - parsedOwnedMora).coerceAtLeast(0),
+                                days = emptyList(),
+                                dungeonName = if (ru) "Артерии земли (цветы богатства)" else "Blossom of Wealth (Ley Line)",
+                            ),
+                        )
+                    }
+                }
+                if (gridNeeds.isNotEmpty()) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            calcResult.materials.chunked(4).forEach { rowItems ->
+                            gridNeeds.chunked(4).forEach { rowItems ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     rowItems.forEach { need ->
+                                        val countLbl = if (need.materialId == ResourceCalculatorEngine.MORA_ID) {
+                                            ResourceCalculatorEngine.formatCompactCount(need.requiredTotal, lang)
+                                        } else {
+                                            "×${need.requiredTotal}"
+                                        }
                                         MaterialRarityTile(
                                             imageUrl = need.iconUrl,
                                             name = need.name,
                                             rarity = need.rarity,
-                                            countLabel = "×${need.requiredTotal}",
+                                            countLabel = countLbl,
                                             isSatisfied = false,
                                             onClick = { inspectedMaterial = need },
                                             modifier = Modifier.weight(1f),
