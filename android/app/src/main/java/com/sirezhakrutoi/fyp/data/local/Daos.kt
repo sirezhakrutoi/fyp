@@ -38,6 +38,9 @@ interface PlannerDao {
 
     @Query("DELETE FROM planner_tasks")
     suspend fun clearTasks()
+
+    @Query("DELETE FROM planner_subtasks")
+    suspend fun clearSubtasks()
 }
 
 @Dao
@@ -101,6 +104,9 @@ interface InventoryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTraveler(profile: TravelerProfileEntity)
+
+    @Query("DELETE FROM traveler_profile")
+    suspend fun clearTraveler()
 }
 
 @Dao

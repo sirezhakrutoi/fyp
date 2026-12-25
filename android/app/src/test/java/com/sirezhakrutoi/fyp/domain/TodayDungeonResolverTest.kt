@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
+import java.time.ZoneId
 
 class TodayDungeonResolverTest {
 
@@ -28,6 +29,22 @@ class TodayDungeonResolverTest {
 
         // NA (UTC-5) at 08:59 UTC is 03:59 Thu -> still Wednesday (3)!
         assertEquals(3, TodayDungeonResolver.currentServerDayOfWeek("NA", Instant.parse("2026-12-24T08:59:00Z")))
+    }
+
+    @Test
+    fun `converts 04_00 server reset accurately to device local timezone and strips verbose dungeon prefixes`() {
+        val now = Instant.parse("2026-12-24T10:00:00Z")
+        // EU 04:00 (UTC+1) == 03:00 UTC == 08:00 in Asia/Almaty (UTC+5) and 06:00 in Europe/Moscow (UTC+3)
+        assertEquals("08:00", TodayDungeonResolver.localResetClockText("EU", ZoneId.of("Asia/Almaty"), now))
+        assertEquals("06:00", TodayDungeonResolver.localResetClockText("EU", ZoneId.of("Europe/Moscow"), now))
+        // Asia 04:00 (UTC+8) == 20:00 UTC == 01:00 in Asia/Almaty (UTC+5)
+        assertEquals("01:00", TodayDungeonResolver.localResetClockText("Asia", ZoneId.of("Asia/Almaty"), now))
+        // NA 04:00 (UTC-5) == 09:00 UTC == 14:00 in Asia/Almaty (UTC+5)
+        assertEquals("14:00", TodayDungeonResolver.localResetClockText("NA", ZoneId.of("Asia/Almaty"), now))
+
+        assertEquals("Бледный забытый цветок", TodayDungeonResolver.cleanDungeonName("Подземелье мастерства: Бледный забытый цветок"))
+        assertEquals("Сад Сесилии", TodayDungeonResolver.cleanDungeonName("Подземелье воли: Сад Сесилии"))
+        assertEquals("Pale Forgotten Glory", TodayDungeonResolver.cleanDungeonName("Domain of Mastery: Pale Forgotten Glory"))
     }
 
     @Test

@@ -40,7 +40,7 @@
           },
           "category": {
             "type": "string",
-            "enum": ["characters", "weapons", "artifacts", "content", "personal"]
+            "enum": ["characters", "weapons", "artifacts", "personal", "content"]
           },
           "sortOrder": {
             "type": "integer",
@@ -54,9 +54,65 @@
             "type": "string",
             "description": "Optional Yatta character ID (e.g. 10000098 for Clorinde)"
           },
+          "characterName": {
+            "type": "string",
+            "description": "Optional RU or EN character name for automatic database matching"
+          },
           "weaponId": {
             "type": "string",
-            "description": "Optional Yatta weapon ID (e.g. 11521 for Exaiphanes Blade)"
+            "description": "Optional Yatta weapon ID (e.g. 11515 for Absolution)"
+          },
+          "weaponName": {
+            "type": "string",
+            "description": "Optional RU or EN weapon name (standalone or attached to character build)"
+          },
+          "artifactSetId": {
+            "type": "string",
+            "description": "Optional primary Yatta artifact set ID (e.g. 15035)"
+          },
+          "artifactSetIds": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Optional list of Yatta artifact set IDs (1 for 4pc, 2 for 2pc+2pc)"
+          },
+          "artifactSetName": {
+            "type": "string",
+            "description": "Optional RU or EN artifact set name for automatic database matching"
+          },
+          "artifactSetNames": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Optional RU or EN artifact set names for automatic database matching"
+          },
+          "currentLevel": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 90
+          },
+          "targetLevel": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 90
+          },
+          "currentAscended": {
+            "type": "boolean",
+            "default": false
+          },
+          "targetAscended": {
+            "type": "boolean",
+            "default": false
+          },
+          "currentTalents": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": { "type": "integer", "minimum": 1, "maximum": 10 }
+          },
+          "targetTalents": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": { "type": "integer", "minimum": 1, "maximum": 10 }
           },
           "estimatedResin": {
             "type": "integer",
@@ -90,7 +146,7 @@
                 },
                 "materialId": {
                   "type": "string",
-                  "description": "Optional Yatta material ID to link with Today in Domains"
+                  "description": "Optional Yatta material ID to link with Today in Domains & 3:1 Alchemy"
                 },
                 "dungeonDays": {
                   "type": "array",

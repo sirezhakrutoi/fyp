@@ -64,6 +64,7 @@ data class TalentEntry(
     val icon: String = "",
     val scalings10: List<ScalingRow> = emptyList(),
     val scalings13: List<ScalingRow> = emptyList(),
+    val isBetaNew: Boolean = false,
 )
 
 @Serializable
@@ -73,6 +74,7 @@ data class ConstellationEntry(
     val description: String = "",
     val icon: String = "",
     val extraTalentIndex: Int? = null,
+    val isBetaNew: Boolean = false,
 )
 
 @Serializable
@@ -81,6 +83,7 @@ data class DictionaryTerm(
     val name: String,
     val description: String,
     val scope: String = "both", // talent, constellation, both
+    val isBetaNew: Boolean = false,
 )
 
 @Serializable
@@ -96,6 +99,8 @@ data class CharacterRecord(
     val icon: String = "",
     val iconUrl: String = "",
     val beta: Boolean = false,
+    val hasBetaBuffs: Boolean = false,
+    val betaVersion: String? = null,
     val isStandard: Boolean = false,
     val isTemperThyself: Boolean = false,
     val isTraveler: Boolean = false,
@@ -106,7 +111,31 @@ data class CharacterRecord(
     val talents: List<TalentEntry> = emptyList(),
     val constellations: List<ConstellationEntry> = emptyList(),
     val dictionary: List<DictionaryTerm> = emptyList(),
-)
+    val betaTalents: List<TalentEntry> = emptyList(),
+    val betaConstellations: List<ConstellationEntry> = emptyList(),
+    val betaDictionary: List<DictionaryTerm> = emptyList(),
+) {
+    fun effectiveTalents(showBeta: Boolean): List<TalentEntry> =
+        if (showBeta && betaTalents.isNotEmpty()) betaTalents else talents
+
+    fun effectiveConstellations(showBeta: Boolean): List<ConstellationEntry> =
+        if (showBeta && betaConstellations.isNotEmpty()) betaConstellations else constellations
+
+    fun effectiveDictionary(showBeta: Boolean): List<DictionaryTerm> =
+        if (showBeta && betaDictionary.isNotEmpty()) betaDictionary else dictionary
+
+    /** Returns a CharacterRecord view with beta kit substituted when showBeta is true. */
+    fun withEffectiveKit(showBeta: Boolean): CharacterRecord =
+        if (!showBeta || (!hasBetaBuffs && betaTalents.isEmpty() && betaConstellations.isEmpty())) {
+            this
+        } else {
+            copy(
+                talents = effectiveTalents(true),
+                constellations = effectiveConstellations(true),
+                dictionary = effectiveDictionary(true),
+            )
+        }
+}
 
 @Serializable
 data class WeaponRecord(
@@ -128,6 +157,24 @@ data class WeaponRecord(
     val passiveR1R5: String = "",
     val ascensionCosts: List<AscensionStage> = emptyList(),
 )
+
+@Serializable
+data class ArtifactSetRecord(
+    val id: String,
+    val goodKey: String = "",
+    val nameRu: String = "",
+    val nameEn: String = "",
+    val maxRarity: Int = 5,
+    val iconUrl: String = "",
+    val bonus2Ru: String = "",
+    val bonus4Ru: String = "",
+    val bonus2En: String = "",
+    val bonus4En: String = "",
+) {
+    fun localizedName(lang: String): String = if (lang == "ru") nameRu.ifBlank { nameEn } else nameEn.ifBlank { nameRu }
+    fun localizedBonus2(lang: String): String = if (lang == "ru") bonus2Ru.ifBlank { bonus2En } else bonus2En.ifBlank { bonus2Ru }
+    fun localizedBonus4(lang: String): String = if (lang == "ru") bonus4Ru.ifBlank { bonus4En } else bonus4En.ifBlank { bonus4Ru }
+}
 
 @Serializable
 data class MaterialRecord(
@@ -170,6 +217,15 @@ data class RawKqmSection(
 )
 
 @Serializable
+data class KqmNamedItem(
+    val title: String,
+    val details: String = "",
+    val tag: String = "",
+    val rotation: String = "",
+    val matchedId: String? = null,
+)
+
+@Serializable
 data class KqmGuideRecord(
     val characterId: String,
     val slug: String,
@@ -187,6 +243,19 @@ data class KqmGuideRecord(
     val weapons: List<String> = emptyList(),
     val teams: List<String> = emptyList(),
     val combos: String = "",
+    // Rich structured v1.0.2 KQM sections (cleanly parsed, zero glossary bleed, zero mid-word cuts)
+    val playstyles: List<KqmNamedItem> = emptyList(),
+    val constellationsList: List<KqmNamedItem> = emptyList(),
+    val combosList: List<KqmNamedItem> = emptyList(),
+    val erItems: List<KqmNamedItem> = emptyList(),
+    val mainStatsSlots: Map<String, String> = emptyMap(),
+    val substatsPriority: String = "",
+    val artifactSetItems: List<KqmNamedItem> = emptyList(),
+    val weaponItems: List<KqmNamedItem> = emptyList(),
+    val teamItems: List<KqmNamedItem> = emptyList(),
+    val recommendedWeaponIds: List<String> = emptyList(),
+    val recommendedArtifactSetIds: List<String> = emptyList(),
+    val extraSections: List<RawKqmSection> = emptyList(),
     val rawSections: List<RawKqmSection> = emptyList(),
 )
 
@@ -253,6 +322,7 @@ data class LoadedDataset(
     val charactersEn: List<CharacterRecord> = emptyList(),
     val weaponsRu: List<WeaponRecord> = emptyList(),
     val weaponsEn: List<WeaponRecord> = emptyList(),
+    val artifactSets: List<ArtifactSetRecord> = emptyList(),
     val materials: Map<String, MaterialRecord> = emptyMap(),
     val dungeons: DungeonsDataset = DungeonsDataset(),
     val kqmGuides: Map<String, KqmGuideRecord> = emptyMap(),
@@ -282,4 +352,7 @@ data class LoadedDataset(
         }
         return if (showBeta) merged else merged.filter { !it.beta }
     }
+
+    fun artifactSetById(id: String?): ArtifactSetRecord? =
+        if (id.isNullOrBlank()) null else artifactSets.firstOrNull { it.id == id || it.goodKey.equals(id, true) }
 }

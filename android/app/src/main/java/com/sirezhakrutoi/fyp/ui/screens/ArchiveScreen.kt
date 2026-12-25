@@ -1,6 +1,7 @@
 package com.sirezhakrutoi.fyp.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,6 +32,8 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Icon
@@ -50,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -57,16 +61,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.sirezhakrutoi.fyp.data.local.TravelerProfileEntity
 import com.sirezhakrutoi.fyp.data.model.BossGuideRecord
 import com.sirezhakrutoi.fyp.data.model.CharacterRecord
 import com.sirezhakrutoi.fyp.data.model.KqmGuideRecord
+import com.sirezhakrutoi.fyp.data.model.KqmNamedItem
 import com.sirezhakrutoi.fyp.data.model.LoadedDataset
 import com.sirezhakrutoi.fyp.data.model.WeaponRecord
 import com.sirezhakrutoi.fyp.domain.ExternalLinksHelper
 import com.sirezhakrutoi.fyp.domain.LlmCopyFormatter
 import com.sirezhakrutoi.fyp.domain.TodayDungeonResolver
 import com.sirezhakrutoi.fyp.ui.FypViewModel
-import com.sirezhakrutoi.fyp.ui.components.ElementCornerBadge
 import com.sirezhakrutoi.fyp.ui.components.FypCard
 import com.sirezhakrutoi.fyp.ui.components.FypGameModal
 import com.sirezhakrutoi.fyp.ui.components.FypOutlinedButton
@@ -77,10 +82,30 @@ import com.sirezhakrutoi.fyp.ui.theme.FypColors
 import com.sirezhakrutoi.fyp.ui.theme.FypDimens
 import com.sirezhakrutoi.fyp.ui.theme.tnum
 
+internal fun filterSelectedTravelerTwin(
+    chars: List<CharacterRecord>,
+    traveler: TravelerProfileEntity,
+): List<CharacterRecord> {
+    val keepPrefix = if (traveler.twin.equals("lumine", ignoreCase = true)) "10000007-" else "10000005-"
+    return chars.filter { c -> !c.isTraveler || c.id.startsWith(keepPrefix) }
+}
+
+internal fun resolveArchiveCharName(
+    c: CharacterRecord,
+    traveler: TravelerProfileEntity,
+    ru: Boolean,
+): String {
+    if (!c.isTraveler) return c.name
+    val baseName = traveler.customName.trim().ifBlank { c.name }
+    val elem = LlmCopyFormatter.localizeElement(c.element, ru)
+    return if (c.element.equals("None", true) || c.element.isBlank()) baseName else "$baseName ($elem)"
+}
+
 @Composable
 fun ArchiveScreen(vm: FypViewModel) {
     val ds by vm.dataset.collectAsState()
     val settings by vm.settings.collectAsState()
+    val traveler by vm.travelerProfile.collectAsState()
     val lang = settings.language
     val ru = lang == "ru"
 
@@ -95,7 +120,8 @@ fun ArchiveScreen(vm: FypViewModel) {
     var selectedWeaponId by remember { mutableStateOf<String?>(null) }
     var selectedBossId by remember { mutableStateOf<String?>(null) }
 
-    val chars = remember(ds, lang, settings.showBeta) { ds.characters(lang, settings.showBeta) }
+    val allChars = remember(ds, lang, settings.showBeta) { ds.characters(lang, settings.showBeta) }
+    val chars = remember(allChars, traveler.twin) { filterSelectedTravelerTwin(allChars, traveler) }
     val weapons = remember(ds, lang, settings.showBeta) { ds.weapons(lang, settings.showBeta) }
 
     BackHandler(enabled = selectedCharId != null || selectedWeaponId != null || selectedBossId != null || searchQuery.isNotEmpty()) {
@@ -108,12 +134,16 @@ fun ArchiveScreen(vm: FypViewModel) {
     }
 
     // Detail screens
-    val activeChar = selectedCharId?.let { id -> chars.firstOrNull { it.id == id } }
+    val activeChar = selectedCharId?.let { id ->
+        chars.firstOrNull { it.id == id } ?: allChars.firstOrNull { it.id == id }
+    }
     if (activeChar != null) {
         CharacterDetailView(
             character = activeChar,
+            displayName = resolveArchiveCharName(activeChar, traveler, ru),
             dataset = ds,
             lang = lang,
+            showBeta = settings.showBeta,
             browserMode = settings.linkBrowserMode,
             onBack = { selectedCharId = null },
             onOpenCalculator = { vm.openCharacterInCalculator(activeChar.id) },
@@ -140,7 +170,9 @@ fun ArchiveScreen(vm: FypViewModel) {
         BossDetailView(
             boss = activeBoss,
             dataset = ds,
+            traveler = traveler,
             lang = lang,
+            showBeta = settings.showBeta,
             browserMode = settings.linkBrowserMode,
             onBack = { selectedBossId = null },
             onSelectCharacter = { cid ->
@@ -168,6 +200,7 @@ fun ArchiveScreen(vm: FypViewModel) {
                 Text(
                     text = if (ru) "Архив" else "Archive",
                     style = MaterialTheme.typography.titleLarge,
+                    color = FypColors.TextPrimary,
                 )
                 Text(
                     text = if (ru) "Скиллсеты, гайды KQM и боссы" else "Skillsets, KQM guides & bosses",
@@ -242,7 +275,6 @@ fun ArchiveScreen(vm: FypViewModel) {
 
         when (topSegment) {
             0 -> {
-                // Compact filter strip: Elements + Rarity + Weapon Type
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -268,14 +300,20 @@ fun ArchiveScreen(vm: FypViewModel) {
                 }
                 Spacer(Modifier.height(8.dp))
 
-                val filtered = remember(chars, searchQuery, elementFilter, weaponFilter, rarityFilter) {
+                val filtered = remember(chars, traveler.customName, searchQuery, elementFilter, weaponFilter, rarityFilter, ru) {
                     val q = searchQuery.trim().lowercase()
                     chars.filter { c ->
-                        (q.isEmpty() || c.name.lowercase().contains(q) || c.goodKey.lowercase().contains(q)) &&
+                        val disp = resolveArchiveCharName(c, traveler, ru).lowercase()
+                        (q.isEmpty() || disp.contains(q) || c.name.lowercase().contains(q) || c.goodKey.lowercase().contains(q)) &&
                             (elementFilter == null || c.element.equals(elementFilter, true)) &&
                             (weaponFilter == null || c.weaponType.equals(weaponFilter, true)) &&
                             (rarityFilter == null || c.rarity == rarityFilter)
-                    }.sortedWith(compareByDescending<CharacterRecord> { it.release }.thenByDescending { it.rarity }.thenBy { it.name })
+                    }.sortedWith(
+                        compareByDescending<CharacterRecord> { it.beta }
+                            .thenByDescending { it.release }
+                            .thenByDescending { it.rarity }
+                            .thenBy { it.name },
+                    )
                 }
 
                 LazyVerticalGrid(
@@ -286,7 +324,13 @@ fun ArchiveScreen(vm: FypViewModel) {
                     modifier = Modifier.weight(1f),
                 ) {
                     items(filtered, key = { it.id }) { ch ->
-                        CharacterGridCard(ch, ru) { selectedCharId = ch.id }
+                        CharacterGridCard(
+                            c = ch,
+                            displayName = resolveArchiveCharName(ch, traveler, ru),
+                            showBeta = settings.showBeta,
+                            ru = ru,
+                            onClick = { selectedCharId = ch.id },
+                        )
                     }
                 }
             }
@@ -344,12 +388,13 @@ fun ArchiveScreen(vm: FypViewModel) {
                                     Text(
                                         text = w.name,
                                         style = MaterialTheme.typography.titleSmall,
+                                        color = FypColors.TextPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     val sub = if (w.subStatName.isNotBlank()) " · ${w.subStatName} ${w.subStatValue90}" else ""
                                     Text(
-                                        text = "${w.rarity}★ · ${if (ru) "АТК" else "ATK"} ${w.baseAtk90}$sub",
+                                        text = "${w.rarity}★ · ${LlmCopyFormatter.localizeWeaponType(w.weaponType, ru)} · ${if (ru) "АТК" else "ATK"} ${w.baseAtk90}$sub",
                                         style = MaterialTheme.typography.bodySmall.tnum(),
                                         color = FypColors.TextSecondary,
                                         maxLines = 1,
@@ -402,7 +447,7 @@ fun ArchiveScreen(vm: FypViewModel) {
                             else -> if (ru) "Мировой босс" else "World Boss"
                         }
                         val regionLabel = b.localizedRegion(lang)
-                        val previewSnippet = b.localizedTactics(lang).ifBlank { b.localizedMechanics(lang) }
+                        // Clean simplified list card: ONLY icon, name, and category (+ region for legends)
                         FypCard(
                             padding = PaddingValues(10.dp),
                             onClick = { selectedBossId = b.id },
@@ -419,36 +464,18 @@ fun ArchiveScreen(vm: FypViewModel) {
                                     Text(
                                         text = b.localizedName(lang),
                                         style = MaterialTheme.typography.titleSmall,
+                                        color = FypColors.TextPrimary,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    val subMeta = buildString {
-                                        append(catLabel)
-                                        if (regionLabel.isNotBlank()) {
-                                            append(" · ")
-                                            append(regionLabel)
-                                        }
-                                        if (b.immunities.isNotEmpty()) {
-                                            val immStr = b.immunities.joinToString("/") { LlmCopyFormatter.localizeElement(it, ru) }
-                                            append(if (ru) " · Иммун.: $immStr" else " · Immune: $immStr")
-                                        }
-                                    }
+                                    Spacer(Modifier.height(2.dp))
                                     Text(
-                                        text = subMeta,
+                                        text = if (regionLabel.isNotBlank()) "$catLabel · $regionLabel" else catLabel,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = FypColors.Gold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (previewSnippet.isNotBlank()) {
-                                        Text(
-                                            text = previewSnippet.replace("\n", " "),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = FypColors.TextSecondary,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -482,43 +509,77 @@ private fun FilterTab(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun CharacterGridCard(c: CharacterRecord, ru: Boolean, onClick: () -> Unit) {
+private fun BetaMiniBadge(ru: Boolean, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        color = FypColors.SemWarn.copy(alpha = 0.22f),
+        border = BorderStroke(1.dp, FypColors.SemWarn.copy(alpha = 0.7f)),
+        modifier = modifier,
+    ) {
+        Text(
+            text = if (ru) "Бета" else "Beta",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+            color = FypColors.SemWarn,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+        )
+    }
+}
+
+@Composable
+private fun CharacterGridCard(
+    c: CharacterRecord,
+    displayName: String,
+    showBeta: Boolean,
+    ru: Boolean,
+    onClick: () -> Unit,
+) {
     val shape = RoundedCornerShape(10.dp)
+    val showBetaTag = showBeta && (c.beta || c.hasBetaBuffs)
     Column(
         modifier = Modifier
             .clip(shape)
             .background(FypColors.Surface)
-            .border(1.dp, FypColors.BorderFrame, shape)
+            .border(1.dp, if (showBetaTag) FypColors.SemWarn.copy(alpha = 0.45f) else FypColors.BorderFrame, shape)
             .clickable(onClick = onClick)
             .padding(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        RarityPortrait(
-            imageUrl = c.iconUrl,
-            rarity = c.rarity,
-            contentDescription = c.name,
-            element = c.element,
-            size = 76.dp,
-        )
+        Box {
+            RarityPortrait(
+                imageUrl = c.iconUrl,
+                rarity = c.rarity,
+                contentDescription = displayName,
+                element = c.element,
+                size = 76.dp,
+            )
+            if (showBetaTag) {
+                BetaMiniBadge(
+                    ru = ru,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(2.dp),
+                )
+            }
+        }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = c.name,
+            text = displayName,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
             color = FypColors.TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        val tag = when {
-            c.beta -> if (ru) "Бета" else "Beta"
-            c.isTemperThyself -> if (ru) "Путь C1" else "Path C1"
-            c.isStandard -> if (ru) "Стандарт" else "Standard"
+        // Always show real rarity (5★ / 4★); append (Стандарт)/(Standard) ONLY for standard 5★ — NEVER "Путь C1"!
+        val rarityLabel = when {
+            c.isStandard && c.rarity >= 5 -> if (ru) "5★ (Стандарт)" else "5★ (Standard)"
             else -> "${c.rarity}★"
         }
         Text(
-            text = tag,
+            text = rarityLabel,
             style = MaterialTheme.typography.labelSmall.tnum(),
-            color = if (c.beta) FypColors.SemWarn else FypColors.TextMuted,
+            color = if (c.rarity >= 5) FypColors.Gold else FypColors.TextMuted,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -526,8 +587,10 @@ private fun CharacterGridCard(c: CharacterRecord, ru: Boolean, onClick: () -> Un
 @Composable
 private fun CharacterDetailView(
     character: CharacterRecord,
+    displayName: String,
     dataset: LoadedDataset,
     lang: String,
+    showBeta: Boolean,
     browserMode: String,
     onBack: () -> Unit,
     onOpenCalculator: () -> Unit,
@@ -535,11 +598,14 @@ private fun CharacterDetailView(
 ) {
     val context = LocalContext.current
     val ru = lang == "ru"
+    val effectiveChar = remember(character, showBeta) { character.withEffectiveKit(showBeta) }
     var innerTab by remember { mutableIntStateOf(0) } // 0=Скиллсет, 1=Гайд KQM, 2=Прокачка
     var scalingLevel by remember { mutableIntStateOf(10) }
     var previewCopyText by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    val copyButtons = remember(character, lang) { LlmCopyFormatter.characterButtons(character, lang) }
+    val copyButtons = remember(effectiveChar, lang, displayName) {
+        LlmCopyFormatter.characterButtons(effectiveChar, lang, displayNameOverride = displayName)
+    }
     val kqmGuide = dataset.kqmGuides[character.id]
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -556,23 +622,36 @@ private fun CharacterDetailView(
             RarityPortrait(
                 imageUrl = character.iconUrl,
                 rarity = character.rarity,
-                contentDescription = character.name,
+                contentDescription = displayName,
                 element = character.element,
                 size = 44.dp,
             )
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = character.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = FypColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (showBeta && (character.beta || character.hasBetaBuffs)) {
+                        BetaMiniBadge(ru = ru)
+                    }
+                }
+                val stdSuffix = if (character.isStandard && character.rarity >= 5) {
+                    if (ru) " (Стандарт)" else " (Standard)"
+                } else ""
                 val asc = if (character.stats90.ascensionStatName.isNotBlank()) {
                     " · ${character.stats90.ascensionStatName} +${character.stats90.ascensionStatValue}"
                 } else ""
                 Text(
-                    text = "${character.rarity}★ ${LlmCopyFormatter.localizeElement(character.element, ru)} · ${LlmCopyFormatter.localizeWeaponType(character.weaponType, ru)}$asc",
+                    text = "${character.rarity}★$stdSuffix ${LlmCopyFormatter.localizeElement(character.element, ru)} · ${LlmCopyFormatter.localizeWeaponType(character.weaponType, ru)}$asc",
                     style = MaterialTheme.typography.bodySmall.tnum(),
                     color = FypColors.TextSecondary,
                     maxLines = 1,
@@ -581,7 +660,7 @@ private fun CharacterDetailView(
             }
         }
 
-        // 3 inner tabs: Скиллсет · Гайд KQM · Прокачка (NO "ИИ-киты"!)
+        // 3 inner tabs: Скиллсет · Гайд KQM · Прокачка
         Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
             FypSegmentBar(
                 items = if (ru) listOf("Скиллсет", "Гайд KQM", "Прокачка") else listOf("Skillset", "KQM Guide", "Ascension"),
@@ -597,18 +676,49 @@ private fun CharacterDetailView(
         ) {
             when (innerTab) {
                 0 -> {
-                    // Smart Copy block (clean wording, zero technical jargon!)
+                    // Beta buffs banner when viewing an existing character with active beta changes
+                    if (showBeta && character.hasBetaBuffs) {
+                        item {
+                            FypCard(
+                                backgroundColor = FypColors.SemWarn.copy(alpha = 0.08f),
+                                borderColor = FypColors.SemWarn.copy(alpha = 0.55f),
+                                padding = PaddingValues(12.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    BetaMiniBadge(ru = ru)
+                                    Text(
+                                        text = if (ru) {
+                                            "Показаны бета-изменения${character.betaVersion?.let { " ($it)" } ?: ""}"
+                                        } else {
+                                            "Showing beta buffs${character.betaVersion?.let { " ($it)" } ?: ""}"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = FypColors.SemWarn,
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = if (ru) "Новые и усиленные в бете таланты и созвездия отмечены меткой «Бета»."
+                                    else "Talents and constellations added or buffed in beta are highlighted with a Beta badge.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FypColors.TextSecondary,
+                                )
+                            }
+                        }
+                    }
+
+                    // Clean Copy block — simply "Скопировать" / "Copy" (no AI wording!)
                     item {
                         FypCard {
                             Text(
-                                text = if (ru) "Копирование для нейросети" else "Copy for AI Assistant",
+                                text = if (ru) "Скопировать" else "Copy",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = FypColors.Gold,
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = if (ru) "Дословный игровой текст, подсказки терминов и точные скейлы без форматирования."
-                                else "Verbatim official game text, term tooltips, and exact scalings in plain text.",
+                                text = if (ru) "Дословный игровой текст, подсказки терминов и точные скейлы."
+                                else "Verbatim official game text, term tooltips, and exact scalings.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = FypColors.TextSecondary,
                             )
@@ -624,7 +734,7 @@ private fun CharacterDetailView(
                                             text = btn.label(lang),
                                             icon = Icons.Rounded.ContentCopy,
                                             onClick = {
-                                                ExternalLinksHelper.copyToClipboard(context, character.name, btn.content)
+                                                ExternalLinksHelper.copyToClipboard(context, displayName, btn.content)
                                                 onToast(if (ru) "Скопировано: ${btn.label(lang)}" else "Copied: ${btn.label(lang)}")
                                             },
                                             modifier = Modifier.weight(1f),
@@ -642,14 +752,23 @@ private fun CharacterDetailView(
                                     }
                                 }
                             }
-                            Spacer(Modifier.height(8.dp))
-                            FypOutlinedButton(
-                                text = if (ru) "Открыть на GachaBase" else "Open on GachaBase",
-                                icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                                onClick = { ExternalLinksHelper.openUrl(context, ExternalLinksHelper.GACHABASE_BASE_URL, browserMode) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
                         }
+                    }
+
+                    // Standalone GI Gacha Base link button (decoupled visually from copy block)
+                    item {
+                        FypOutlinedButton(
+                            text = if (ru) "Открыть на GI Gacha Base" else "Open on GI Gacha Base",
+                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                            onClick = {
+                                ExternalLinksHelper.openUrl(
+                                    context,
+                                    ExternalLinksHelper.gachaBaseCharacterUrl(effectiveChar, showBeta),
+                                    browserMode,
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
 
                     // Lv.90 Stats + Scaling level selector (10 / 13)
@@ -663,6 +782,7 @@ private fun CharacterDetailView(
                                 Text(
                                     text = if (ru) "Статы 90 ур." else "Lv.90 Stats",
                                     style = MaterialTheme.typography.titleSmall,
+                                    color = FypColors.TextPrimary,
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     FilterTab(if (ru) "10 ур." else "Lv.10", scalingLevel == 10) { scalingLevel = 10 }
@@ -674,21 +794,21 @@ private fun CharacterDetailView(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                StatMiniCell("HP", character.stats90.hp.toInt().toString())
-                                StatMiniCell(if (ru) "АТК" else "ATK", character.stats90.atk.toInt().toString())
-                                StatMiniCell(if (ru) "Защита" else "DEF", character.stats90.def.toInt().toString())
-                                if (character.stats90.ascensionStatValue.isNotBlank()) {
+                                StatMiniCell("HP", effectiveChar.stats90.hp.toInt().toString())
+                                StatMiniCell(if (ru) "АТК" else "ATK", effectiveChar.stats90.atk.toInt().toString())
+                                StatMiniCell(if (ru) "Защита" else "DEF", effectiveChar.stats90.def.toInt().toString())
+                                if (effectiveChar.stats90.ascensionStatValue.isNotBlank()) {
                                     StatMiniCell(
-                                        character.stats90.ascensionStatName.take(12),
-                                        "+${character.stats90.ascensionStatValue}",
+                                        effectiveChar.stats90.ascensionStatName.take(12),
+                                        "+${effectiveChar.stats90.ascensionStatValue}",
                                     )
                                 }
                             }
                         }
                     }
 
-                    // Full Verbatim Talents rendered below copy buttons
-                    items(character.talents) { t ->
+                    // Full Verbatim Talents (with Beta badge ONLY on genuinely new/buffed beta talents!)
+                    items(effectiveChar.talents) { t ->
                         val slotTitle = when (t.slot) {
                             "normal" -> if (ru) "Обычная атака" else "Normal Attack"
                             "skill" -> if (ru) "Элементальный навык" else "Elemental Skill"
@@ -697,15 +817,28 @@ private fun CharacterDetailView(
                             else -> if (ru) "Пассивный талант" else "Passive Talent"
                         }
                         val rows = if (scalingLevel == 13 && t.scalings13.isNotEmpty()) t.scalings13 else t.scalings10
-                        FypCard {
-                            Text(
-                                text = slotTitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = FypColors.Gold,
-                            )
+                        val highlightBeta = showBeta && t.isBetaNew
+                        FypCard(
+                            borderColor = if (highlightBeta) FypColors.SemWarn.copy(alpha = 0.65f) else FypColors.BorderFrame,
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = slotTitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (highlightBeta) FypColors.SemWarn else FypColors.Gold,
+                                )
+                                if (highlightBeta) {
+                                    BetaMiniBadge(ru = ru)
+                                }
+                            }
                             Text(
                                 text = t.name,
                                 style = MaterialTheme.typography.titleSmall,
+                                color = FypColors.TextPrimary,
                             )
                             if (t.description.isNotBlank()) {
                                 Spacer(Modifier.height(6.dp))
@@ -748,8 +881,8 @@ private fun CharacterDetailView(
                         }
                     }
 
-                    // In-game term tooltips (Yatta dictionary)
-                    if (character.dictionary.isNotEmpty()) {
+                    // In-game term tooltips (Yatta dictionary + Lunaris beta hyperlinks)
+                    if (effectiveChar.dictionary.isNotEmpty()) {
                         item {
                             FypCard(borderColor = FypColors.GoldMuted.copy(alpha = 0.5f)) {
                                 Text(
@@ -758,12 +891,20 @@ private fun CharacterDetailView(
                                     color = FypColors.Gold,
                                 )
                                 Spacer(Modifier.height(8.dp))
-                                character.dictionary.forEach { term ->
-                                    Text(
-                                        text = term.name,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = FypColors.TextPrimary,
-                                    )
+                                effectiveChar.dictionary.forEach { term ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = term.name,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = FypColors.TextPrimary,
+                                        )
+                                        if (showBeta && term.isBetaNew) {
+                                            BetaMiniBadge(ru = ru)
+                                        }
+                                    }
                                     Text(
                                         text = term.description,
                                         style = MaterialTheme.typography.bodySmall,
@@ -776,21 +917,36 @@ private fun CharacterDetailView(
                     }
 
                     // Full Verbatim Constellations C1-C6
-                    if (character.constellations.isNotEmpty()) {
+                    if (effectiveChar.constellations.isNotEmpty()) {
                         item {
                             Text(
                                 text = if (ru) "Созвездия" else "Constellations",
                                 style = MaterialTheme.typography.titleMedium,
+                                color = FypColors.TextPrimary,
                                 modifier = Modifier.padding(top = 4.dp),
                             )
                         }
-                        items(character.constellations.sortedBy { it.index }) { con ->
-                            FypCard {
-                                Text(
-                                    text = "C${con.index} — ${con.name}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = FypColors.Gold,
-                                )
+                        items(effectiveChar.constellations.sortedBy { it.index }) { con ->
+                            val highlightBeta = showBeta && con.isBetaNew
+                            FypCard(
+                                borderColor = if (highlightBeta) FypColors.SemWarn.copy(alpha = 0.65f) else FypColors.BorderFrame,
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "C${con.index} — ${con.name}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (highlightBeta) FypColors.SemWarn else FypColors.Gold,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (highlightBeta) {
+                                        Spacer(Modifier.width(6.dp))
+                                        BetaMiniBadge(ru = ru)
+                                    }
+                                }
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = con.description,
@@ -806,7 +962,8 @@ private fun CharacterDetailView(
                     item {
                         KqmGuideSection(
                             guide = kqmGuide,
-                            characterName = character.name,
+                            characterName = displayName,
+                            dataset = dataset,
                             lang = lang,
                             browserMode = browserMode,
                         )
@@ -823,32 +980,47 @@ private fun CharacterDetailView(
                                 color = FypColors.Gold,
                             )
                             Spacer(Modifier.height(8.dp))
-                            val matIds = remember(character) {
+                            val matIds = remember(effectiveChar) {
                                 val set = linkedSetOf<String>()
-                                character.ascensionCosts.forEach { st -> set.addAll(st.items.keys) }
-                                character.talentCosts.forEach { tc -> set.addAll(tc.items.keys) }
+                                effectiveChar.ascensionCosts.forEach { st -> set.addAll(st.items.keys) }
+                                effectiveChar.talentCosts.forEach { tc -> set.addAll(tc.items.keys) }
                                 set.toList()
                             }
-                            matIds.forEach { mid ->
-                                val m = dataset.materials[mid]
-                                if (m != null) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        RarityPortrait(m.iconUrl, m.rarity, m.localizedName(lang), size = 36.dp)
-                                        Spacer(Modifier.width(10.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(m.localizedName(lang), style = MaterialTheme.typography.bodyMedium)
-                                            val daysStr = TodayDungeonResolver.formatDaysShort(m.days, lang)
-                                            if (daysStr.isNotBlank()) {
+                            if (matIds.isEmpty()) {
+                                Text(
+                                    text = if (ru) "Список материалов пока недоступен." else "Material requirements not available yet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FypColors.TextSecondary,
+                                )
+                            } else {
+                                matIds.forEach { mid ->
+                                    val m = dataset.materials[mid]
+                                    if (m != null) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            RarityPortrait(m.iconUrl, m.rarity, m.localizedName(lang), size = 36.dp)
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = "${m.localizedDungeon(lang).orEmpty()} · $daysStr",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = FypColors.Gold,
+                                                    m.localizedName(lang),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = FypColors.TextPrimary,
                                                 )
+                                                val daysStr = TodayDungeonResolver.formatDaysShort(m.days, lang)
+                                                if (daysStr.isNotBlank()) {
+                                                    val shortDungeon = TodayDungeonResolver.cleanDungeonName(m.localizedDungeon(lang))
+                                                    Text(
+                                                        text = if (shortDungeon.isNotBlank()) "$daysStr · $shortDungeon" else daysStr,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = FypColors.Gold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -871,7 +1043,7 @@ private fun CharacterDetailView(
     previewCopyText?.let { (title, text) ->
         FypGameModal(
             title = title,
-            subtitle = if (ru) "Предпросмотр текста (без Markdown)" else "Plain-text copy preview",
+            subtitle = if (ru) "Предпросмотр текста" else "Plain-text copy preview",
             onDismiss = { previewCopyText = null },
         ) {
             Text(
@@ -902,21 +1074,31 @@ private fun StatMiniCell(label: String, value: String) {
     }
 }
 
+/**
+ * Redesigned, airy, scannable KQM Quick Guide tab in FYP aesthetic:
+ *  - Clean Pros/Cons accent cards, 3-column Main Stats tiles, tabular ER rows
+ *  - Visual Artifact Sets & Weapons cards matched to real Yatta icons + tap-to-expand notes
+ *  - Playstyles, C1-C6 Constellations, Combos & Skill Cancels, Example Teams + Rotations (zero glossary!)
+ *  - Extra sections (New Content, C1 vs R1, etc.) so nothing present on KQM is omitted
+ */
 @Composable
 private fun KqmGuideSection(
     guide: KqmGuideRecord?,
     characterName: String,
+    dataset: LoadedDataset,
     lang: String,
     browserMode: String,
 ) {
     val context = LocalContext.current
     val ru = lang == "ru"
+    var showInfographic by remember { mutableStateOf(false) }
 
     if (guide == null) {
         FypCard {
             Text(
                 text = if (ru) "Гайд KQM для «$characterName» пока не опубликован" else "No KQM Quick Guide yet for $characterName",
                 style = MaterialTheme.typography.titleSmall,
+                color = FypColors.TextPrimary,
             )
             Spacer(Modifier.height(6.dp))
             Text(
@@ -936,30 +1118,71 @@ private fun KqmGuideSection(
         return
     }
 
+    val weaponsById = remember(dataset, lang) { dataset.weapons(lang, true).associateBy { it.id } }
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // 1. Clean Header + Infographic toggle + Original Link
         FypCard {
-            Text(guide.title, style = MaterialTheme.typography.titleSmall, color = FypColors.Gold)
-            if (!guide.updatedVersion.isNullOrBlank()) {
-                Text(
-                    text = if (ru) "Актуальность: версия ${guide.updatedVersion}" else "Updated for ${guide.updatedVersion}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = FypColors.TextMuted,
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = guide.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = FypColors.Gold,
+                    )
+                    if (!guide.updatedVersion.isNullOrBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (ru) "Версия гайда: ${guide.updatedVersion} · текст KQM (EN)" else "Updated for ${guide.updatedVersion}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FypColors.TextMuted,
+                        )
+                    }
+                }
             }
             if (!guide.infographicUrl.isNullOrBlank()) {
                 Spacer(Modifier.height(8.dp))
-                AsyncImage(
-                    model = guide.infographicUrl,
-                    contentDescription = guide.title,
-                    contentScale = ContentScale.FillWidth,
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp)),
-                )
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(FypColors.SurfaceRaised)
+                        .clickable { showInfographic = !showInfographic }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (ru) "Инфографика KQM" else "KQM Infographic",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = FypColors.TextPrimary,
+                    )
+                    Icon(
+                        imageVector = if (showInfographic) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = FypColors.Gold,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                AnimatedVisibility(visible = showInfographic) {
+                    AsyncImage(
+                        model = guide.infographicUrl,
+                        contentDescription = guide.title,
+                        contentScale = ContentScale.FillWidth,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .clip(RoundedCornerShape(8.dp)),
+                    )
+                }
             }
             Spacer(Modifier.height(10.dp))
             FypOutlinedButton(
-                text = if (ru) "Оригинал на KQM" else "Open Original on KQM",
+                text = if (ru) "Открыть оригинал на KQM" else "Open Original on KQM",
                 icon = Icons.AutoMirrored.Rounded.OpenInNew,
                 onClick = { ExternalLinksHelper.openUrl(context, guide.url, browserMode) },
                 modifier = Modifier.fillMaxWidth(),
@@ -967,49 +1190,567 @@ private fun KqmGuideSection(
         }
 
         if (guide.fallbackTier == 1) {
+            // 2. Pros & Cons clean cards
             if (guide.pros.isNotEmpty() || guide.cons.isNotEmpty()) {
+                if (guide.pros.isNotEmpty()) {
+                    KqmAccentListCard(
+                        title = if (ru) "Плюсы" else "Pros",
+                        accent = FypColors.SemOk,
+                        items = guide.pros,
+                        bullet = "+",
+                    )
+                }
+                if (guide.cons.isNotEmpty()) {
+                    KqmAccentListCard(
+                        title = if (ru) "Минусы" else "Cons",
+                        accent = FypColors.SemDanger,
+                        items = guide.cons,
+                        bullet = "−",
+                    )
+                }
+            }
+
+            // 3. Playstyles
+            if (guide.playstyles.isNotEmpty()) {
                 FypCard {
-                    if (guide.pros.isNotEmpty()) {
-                        Text(if (ru) "Плюсы" else "Pros", style = MaterialTheme.typography.titleSmall, color = FypColors.SemOk)
-                        Spacer(Modifier.height(4.dp))
-                        guide.pros.forEach { p ->
-                            Text("• $p", style = MaterialTheme.typography.bodySmall, color = FypColors.TextSecondary)
-                        }
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    if (guide.cons.isNotEmpty()) {
-                        Text(if (ru) "Минусы" else "Cons", style = MaterialTheme.typography.titleSmall, color = FypColors.SemDanger)
-                        Spacer(Modifier.height(4.dp))
-                        guide.cons.forEach { c ->
-                            Text("• $c", style = MaterialTheme.typography.bodySmall, color = FypColors.TextSecondary)
+                    Text(
+                        text = if (ru) "Стили игры" else "Playstyles",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = FypColors.Gold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        guide.playstyles.forEach { ps ->
+                            KqmExpandableItemRow(
+                                title = ps.title,
+                                subtitle = null,
+                                details = ps.details,
+                                initiallyExpanded = guide.playstyles.size <= 2,
+                            )
                         }
                     }
                 }
             }
+
+            // 4. Talent Priority
             if (guide.talentPriority.isNotBlank()) {
                 GuideTextCard(if (ru) "Приоритет талантов" else "Talent Priority", guide.talentPriority)
             }
-            if (guide.erRequirements.isNotBlank()) {
-                GuideTextCard(if (ru) "Требования ВЭ" else "ER Requirements", guide.erRequirements)
-            }
-            if (guide.artifactStats.isNotBlank()) {
+
+            // 5. Artifact Main Stats (3-column tiles: Sands / Goblet / Circlet) + Substats
+            if (guide.mainStatsSlots.isNotEmpty() || guide.substatsPriority.isNotBlank()) {
+                FypCard {
+                    Text(
+                        text = if (ru) "Статы артефактов" else "Artifact Stats",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = FypColors.Gold,
+                    )
+                    if (guide.mainStatsSlots.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        val orderedSlots = listOf(
+                            "Sands" to (if (ru) "Часы" else "Sands"),
+                            "Goblet" to (if (ru) "Кубок" else "Goblet"),
+                            "Circlet" to (if (ru) "Корона" else "Circlet"),
+                        ).filter { guide.mainStatsSlots.containsKey(it.first) }
+                        if (orderedSlots.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                orderedSlots.forEach { (key, lbl) ->
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(FypColors.SurfaceRaised)
+                                            .border(1.dp, FypColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                            .padding(8.dp),
+                                    ) {
+                                        Text(
+                                            text = lbl,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = FypColors.Gold,
+                                        )
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(
+                                            text = guide.mainStatsSlots[key].orEmpty(),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = FypColors.TextPrimary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (guide.substatsPriority.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = guide.substatsPriority,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FypColors.TextSecondary,
+                        )
+                    }
+                }
+            } else if (guide.artifactStats.isNotBlank()) {
                 GuideTextCard(if (ru) "Статы артефактов" else "Artifact Stats", guide.artifactStats)
             }
-            if (guide.artifactSets.isNotEmpty()) {
+
+            // 6. ER Requirements (structured rows with tabular-nums)
+            if (guide.erItems.isNotEmpty()) {
+                FypCard {
+                    Text(
+                        text = if (ru) "Требования ВЭ" else "ER Requirements",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = FypColors.Gold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        guide.erItems.forEach { item ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(FypColors.Canvas.copy(alpha = 0.55f))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = FypColors.TextPrimary,
+                                )
+                                if (item.details.isNotBlank()) {
+                                    Text(
+                                        text = item.details,
+                                        style = MaterialTheme.typography.bodySmall.tnum(),
+                                        color = FypColors.Gold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (guide.erRequirements.isNotBlank()) {
+                GuideTextCard(if (ru) "Требования ВЭ" else "ER Requirements", guide.erRequirements)
+            }
+
+            // 7. Artifact Sets (with matched Yatta set icons & expandable explanations)
+            if (guide.artifactSetItems.isNotEmpty()) {
+                FypCard {
+                    Text(
+                        text = if (ru) "Рекомендуемые сеты артефактов" else "Artifact Sets",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = FypColors.Gold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        guide.artifactSetItems.forEachIndexed { idx, item ->
+                            val matchedArt = dataset.artifactSetById(item.matchedId)
+                            KqmGearCardRow(
+                                rank = idx + 1,
+                                title = item.title,
+                                localizedSubtitle = matchedArt?.takeIf { ru }?.localizedName("ru"),
+                                iconUrl = matchedArt?.iconUrl,
+                                rarity = matchedArt?.maxRarity ?: 5,
+                                details = item.details,
+                                initiallyExpanded = idx == 0,
+                            )
+                        }
+                    }
+                }
+            } else if (guide.artifactSets.isNotEmpty()) {
                 GuideListCard(if (ru) "Сеты артефактов" else "Artifact Sets", guide.artifactSets)
             }
-            if (guide.weapons.isNotEmpty()) {
+
+            // 8. Weapons (with matched Yatta weapon icons & expandable explanations)
+            if (guide.weaponItems.isNotEmpty()) {
+                FypCard {
+                    Text(
+                        text = if (ru) "Рекомендуемое оружие" else "Weapons",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = FypColors.Gold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        guide.weaponItems.forEachIndexed { idx, item ->
+                            val matchedWeapon = item.matchedId?.let { weaponsById[it] }
+                            KqmGearCardRow(
+                                rank = idx + 1,
+                                title = item.title,
+                                localizedSubtitle = matchedWeapon?.takeIf { ru }?.name,
+                                iconUrl = matchedWeapon?.iconUrl,
+                                rarity = matchedWeapon?.rarity ?: 4,
+                                details = item.details,
+                                initiallyExpanded = idx == 0,
+                            )
+                        }
+                    }
+                }
+            } else if (guide.weapons.isNotEmpty()) {
                 GuideListCard(if (ru) "Оружие" else "Weapons", guide.weapons)
             }
-            if (guide.teams.isNotEmpty()) {
+
+            // 9. Combos & Skill Cancels
+            if (guide.combosList.isNotEmpty()) {
+                FypCard {
+                    Text(
+                        text = if (ru) "Комбо и отмены анимаций" else "Combos & Mechanics",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = FypColors.Gold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        guide.combosList.forEachIndexed { idx, item ->
+                            KqmExpandableItemRow(
+                                title = item.title,
+                                subtitle = item.tag.ifBlank { null },
+                                details = item.details,
+                                initiallyExpanded = idx < 2,
+                            )
+                        }
+                    }
+                }
+            } else if (guide.combos.isNotBlank()) {
+                GuideTextCard(if (ru) "Ротация и комбо" else "Combos & Mechanics", guide.combos)
+            }
+
+            // 10. Constellations Review (C1-C6 from KQM tabs)
+            if (guide.constellationsList.isNotEmpty()) {
+                FypCard {
+                    Text(
+                        text = if (ru) "Оценка созвездий (KQM)" else "Constellations Review",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = FypColors.Gold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        guide.constellationsList.forEach { item ->
+                            KqmExpandableItemRow(
+                                title = item.title,
+                                subtitle = null,
+                                details = item.details,
+                                initiallyExpanded = false,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 11. Example Teams & Sample Rotations (ZERO combo glossary!)
+            if (guide.teamItems.isNotEmpty()) {
+                FypCard {
+                    Text(
+                        text = if (ru) "Отряды и ротации" else "Teams & Rotations",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = FypColors.Gold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        guide.teamItems.forEachIndexed { idx, team ->
+                            KqmTeamCardRow(team = team, ru = ru, initiallyExpanded = idx < 2)
+                        }
+                    }
+                }
+            } else if (guide.teams.isNotEmpty()) {
                 GuideListCard(if (ru) "Отряды и синергии" else "Teams & Synergies", guide.teams)
             }
-            if (guide.combos.isNotBlank()) {
-                GuideTextCard(if (ru) "Ротация и комбо" else "Combos & Mechanics", guide.combos)
+
+            // 12. Extra Sections (e.g. New Content, C1 vs R1, special mechanics)
+            if (guide.extraSections.isNotEmpty()) {
+                guide.extraSections.forEach { sec ->
+                    FypCard {
+                        var expanded by remember(sec.heading) { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { expanded = !expanded },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = sec.heading,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = FypColors.Gold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = FypColors.TextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        AnimatedVisibility(visible = expanded) {
+                            Text(
+                                text = sec.content,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FypColors.TextSecondary,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                    }
+                }
             }
         } else if (guide.fallbackTier == 2 && guide.rawSections.isNotEmpty()) {
             guide.rawSections.forEach { sec ->
                 GuideTextCard(sec.heading, sec.content)
+            }
+        }
+    }
+}
+
+@Composable
+private fun KqmAccentListCard(
+    title: String,
+    accent: Color,
+    items: List<String>,
+    bullet: String,
+) {
+    FypCard(
+        borderColor = accent.copy(alpha = 0.35f),
+        padding = PaddingValues(12.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = accent,
+        )
+        Spacer(Modifier.height(6.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            items.forEach { line ->
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = bullet,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = accent,
+                        modifier = Modifier.width(14.dp),
+                    )
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FypColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KqmExpandableItemRow(
+    title: String,
+    subtitle: String?,
+    details: String,
+    initiallyExpanded: Boolean,
+) {
+    var expanded by remember(title) { mutableStateOf(initiallyExpanded) }
+    val hasDetails = details.isNotBlank()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(FypColors.SurfaceRaised)
+            .border(1.dp, FypColors.BorderSubtle, RoundedCornerShape(8.dp))
+            .clickable(enabled = hasDetails) { expanded = !expanded }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FypColors.Gold,
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = FypColors.TextPrimary,
+                )
+            }
+            if (hasDetails) {
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = FypColors.TextMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        AnimatedVisibility(visible = expanded && hasDetails) {
+            Text(
+                text = details,
+                style = MaterialTheme.typography.bodySmall,
+                color = FypColors.TextSecondary,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun KqmGearCardRow(
+    rank: Int,
+    title: String,
+    localizedSubtitle: String?,
+    iconUrl: String?,
+    rarity: Int,
+    details: String,
+    initiallyExpanded: Boolean,
+) {
+    var expanded by remember(title, rank) { mutableStateOf(initiallyExpanded) }
+    val hasDetails = details.isNotBlank()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(FypColors.SurfaceRaised)
+            .border(1.dp, FypColors.BorderSubtle, RoundedCornerShape(8.dp))
+            .clickable(enabled = hasDetails) { expanded = !expanded }
+            .padding(9.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!iconUrl.isNullOrBlank()) {
+                RarityPortrait(
+                    imageUrl = iconUrl,
+                    rarity = rarity,
+                    contentDescription = title,
+                    size = 40.dp,
+                )
+                Spacer(Modifier.width(10.dp))
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(FypColors.Surface)
+                        .border(1.dp, FypColors.BorderFrame, RoundedCornerShape(6.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "$rank",
+                        style = MaterialTheme.typography.labelSmall.tnum().copy(fontWeight = FontWeight.SemiBold),
+                        color = FypColors.Gold,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = FypColors.TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!localizedSubtitle.isNullOrBlank() && !title.contains(localizedSubtitle, ignoreCase = true)) {
+                    Text(
+                        text = localizedSubtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FypColors.Gold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (hasDetails) {
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = FypColors.TextMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        AnimatedVisibility(visible = expanded && hasDetails) {
+            Text(
+                text = details,
+                style = MaterialTheme.typography.bodySmall,
+                color = FypColors.TextSecondary,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun KqmTeamCardRow(team: KqmNamedItem, ru: Boolean, initiallyExpanded: Boolean) {
+    var expanded by remember(team.title) { mutableStateOf(initiallyExpanded) }
+    val hasExtra = team.details.isNotBlank() || team.rotation.isNotBlank()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(FypColors.SurfaceRaised)
+            .border(1.dp, FypColors.BorderSubtle, RoundedCornerShape(8.dp))
+            .clickable(enabled = hasExtra) { expanded = !expanded }
+            .padding(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                if (team.tag.isNotBlank()) {
+                    Text(
+                        text = team.tag,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FypColors.Gold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                }
+                Text(
+                    text = team.title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = FypColors.TextPrimary,
+                )
+            }
+            if (hasExtra) {
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = FypColors.TextMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        AnimatedVisibility(visible = expanded && hasExtra) {
+            Column(modifier = Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (team.rotation.isNotBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(FypColors.Canvas.copy(alpha = 0.65f))
+                            .padding(8.dp),
+                    ) {
+                        Text(
+                            text = if (ru) "Ротация" else "Sample Rotation",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FypColors.Gold,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = team.rotation,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FypColors.TextPrimary,
+                        )
+                    }
+                }
+                if (team.details.isNotBlank()) {
+                    Text(
+                        text = team.details,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FypColors.TextSecondary,
+                    )
+                }
             }
         }
     }
@@ -1060,12 +1801,20 @@ private fun WeaponDetailView(
             RarityPortrait(weapon.iconUrl, weapon.rarity, weapon.name, size = 46.dp)
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(weapon.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    weapon.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = FypColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 val sub = if (weapon.subStatName.isNotBlank()) " · ${weapon.subStatName} ${weapon.subStatValue90}" else ""
                 Text(
-                    text = "${weapon.rarity}★ · ${if (ru) "Баз. АТК" else "Base ATK"} ${weapon.baseAtk90}$sub",
+                    text = "${weapon.rarity}★ · ${LlmCopyFormatter.localizeWeaponType(weapon.weaponType, ru)} · ${if (ru) "Баз. АТК" else "Base ATK"} ${weapon.baseAtk90}$sub",
                     style = MaterialTheme.typography.bodySmall.tnum(),
                     color = FypColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -1078,7 +1827,7 @@ private fun WeaponDetailView(
             item {
                 FypCard {
                     Text(
-                        text = if (ru) "Копирование для нейросети" else "Copy for AI Assistant",
+                        text = if (ru) "Скопировать" else "Copy",
                         style = MaterialTheme.typography.titleSmall,
                         color = FypColors.Gold,
                     )
@@ -1136,11 +1885,18 @@ private fun WeaponDetailView(
                             ) {
                                 RarityPortrait(m.iconUrl, m.rarity, m.localizedName(lang), size = 34.dp)
                                 Spacer(Modifier.width(10.dp))
-                                Column {
-                                    Text(m.localizedName(lang), style = MaterialTheme.typography.bodyMedium)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(m.localizedName(lang), style = MaterialTheme.typography.bodyMedium, color = FypColors.TextPrimary)
                                     val days = TodayDungeonResolver.formatDaysShort(m.days, lang)
                                     if (days.isNotBlank()) {
-                                        Text("${m.localizedDungeon(lang).orEmpty()} · $days", style = MaterialTheme.typography.labelSmall, color = FypColors.Gold)
+                                        val shortD = TodayDungeonResolver.cleanDungeonName(m.localizedDungeon(lang))
+                                        Text(
+                                            text = if (shortD.isNotBlank()) "$days · $shortD" else days,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = FypColors.Gold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                 }
                             }
@@ -1156,20 +1912,26 @@ private fun WeaponDetailView(
 private fun BossDetailView(
     boss: BossGuideRecord,
     dataset: LoadedDataset,
+    traveler: TravelerProfileEntity,
     lang: String,
+    showBeta: Boolean,
     browserMode: String,
     onBack: () -> Unit,
     onSelectCharacter: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val ru = lang == "ru"
-    val charsMap = remember(dataset, lang) {
-        dataset.characters(lang, showBeta = true).associateBy { it.id }
+    val charsMap = remember(dataset, lang, showBeta, traveler.twin) {
+        filterSelectedTravelerTwin(dataset.characters(lang, showBeta), traveler).associateBy { it.id }
     }
     val regionLabel = boss.localizedRegion(lang)
     val immuneSet = remember(boss.immunities) { boss.immunities.map { it.lowercase() }.toSet() }
-    val mechanicsText = boss.localizedMechanics(lang)
-    val tacticsText = boss.localizedTactics(lang)
+    val dropMats = remember(boss.dropMaterialIds, dataset.materials) {
+        boss.dropMaterialIds.mapNotNull { dataset.materials[it] }
+    }
+    val linkedChars = remember(boss.characterIds, charsMap) {
+        boss.characterIds.mapNotNull { charsMap[it] }
+    }
     val wikiUrl = boss.localizedWikiUrl(lang).ifBlank {
         "https://genshin-impact.fandom.com/wiki/Special:Search?query=${android.net.Uri.encode(boss.nameEn)}"
     }
@@ -1195,6 +1957,7 @@ private fun BossDetailView(
                 Text(
                     text = boss.localizedName(lang),
                     style = MaterialTheme.typography.titleMedium,
+                    color = FypColors.TextPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1218,6 +1981,7 @@ private fun BossDetailView(
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // 1. Resistances & True Immunities
             if (boss.resistances.isNotEmpty() || boss.immunities.isNotEmpty()) {
                 item {
                     FypCard {
@@ -1289,55 +2053,63 @@ private fun BossDetailView(
                 }
             }
 
-            if (mechanicsText.isBlank() && tacticsText.isBlank()) {
+            // 2. Drops (shown for ALL Weekly Bosses & World Bosses!)
+            if (dropMats.isNotEmpty()) {
                 item {
                     FypCard {
                         Text(
-                            text = if (ru) "Боевой разбор пока не добавлен" else "Combat guide not yet available",
+                            text = if (ru) "Выпадающие материалы" else "Material Drops",
                             style = MaterialTheme.typography.titleSmall,
                             color = FypColors.Gold,
                         )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = if (ru) "Для этого врага ещё нет подробного разбора фаз и тактики в базе. Откройте страницу на Wiki, чтобы посмотреть актуальные атаки и советы."
-                            else "Detailed phase mechanics and strategy for this enemy aren't in the dataset yet. Open the Wiki page for up-to-date attacks and tips.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = FypColors.TextSecondary,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        FypParchmentButton(
-                            text = if (ru) "Открыть на Wiki" else "Open on Wiki",
-                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                            onClick = { ExternalLinksHelper.openUrl(context, wikiUrl, browserMode) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        Spacer(Modifier.height(8.dp))
+                        // Highlight signature weekly/boss drops as clean rows; gems compactly below
+                        val primaryDrops = dropMats.filter { it.category == "weekly" || it.category == "boss" }
+                        val gemDrops = dropMats.filter { it.category == "gem" }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            primaryDrops.forEach { mat ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RarityPortrait(mat.iconUrl, mat.rarity, mat.localizedName(lang), size = 36.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = mat.localizedName(lang),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = FypColors.TextPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (gemDrops.isNotEmpty()) {
+                                Spacer(Modifier.height(2.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    gemDrops.forEach { gem ->
+                                        RarityPortrait(gem.iconUrl, gem.rarity, gem.localizedName(lang), size = 34.dp)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            } else {
-                if (tacticsText.isNotBlank()) {
-                    item { GuideTextCard(if (ru) "Тактика и советы" else "Strategy & Tips", tacticsText) }
-                }
-                if (mechanicsText.isNotBlank()) {
-                    item { GuideTextCard(if (ru) "Механики и атаки" else "Abilities & Mechanics", mechanicsText) }
-                }
-                item {
-                    FypOutlinedButton(
-                        text = if (ru) "Открыть подробнее на Wiki" else "Read more on Wiki",
-                        icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                        onClick = { ExternalLinksHelper.openUrl(context, wikiUrl, browserMode) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
             }
 
-            if (boss.localizedDesc(lang).isNotBlank()) {
-                item { GuideTextCard(if (ru) "Описание" else "Description", boss.localizedDesc(lang)) }
-            }
-
-            if (boss.characterIds.isNotEmpty()) {
+            // 3. Characters Using Drops
+            if (linkedChars.isNotEmpty()) {
                 item {
                     FypCard {
-                        Text(if (ru) "Кому нужны материалы" else "Characters Using Drops", style = MaterialTheme.typography.titleSmall, color = FypColors.Gold)
+                        Text(
+                            text = if (ru) "Кому нужны материалы" else "Characters Using Drops",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = FypColors.Gold,
+                        )
                         Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier
@@ -1345,20 +2117,43 @@ private fun BossDetailView(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            boss.characterIds.mapNotNull { charsMap[it] }.forEach { ch ->
+                            linkedChars.forEach { ch ->
+                                val disp = resolveArchiveCharName(ch, traveler, ru)
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
-                                        .width(56.dp)
+                                        .width(58.dp)
                                         .clickable { onSelectCharacter(ch.id) },
                                 ) {
-                                    RarityPortrait(ch.iconUrl, ch.rarity, ch.name, element = ch.element, size = 48.dp)
-                                    Text(ch.name, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    RarityPortrait(ch.iconUrl, ch.rarity, disp, element = ch.element, size = 48.dp)
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = disp,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = FypColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }
                     }
                 }
+            }
+
+            // 4. Official Description
+            if (boss.localizedDesc(lang).isNotBlank()) {
+                item { GuideTextCard(if (ru) "Описание" else "Description", boss.localizedDesc(lang)) }
+            }
+
+            // 5. Open on Wiki button (clean, zero broken auto-parsed combat mechanics)
+            item {
+                FypParchmentButton(
+                    text = if (ru) "Открыть на Wiki" else "Open on Wiki",
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                    onClick = { ExternalLinksHelper.openUrl(context, wikiUrl, browserMode) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

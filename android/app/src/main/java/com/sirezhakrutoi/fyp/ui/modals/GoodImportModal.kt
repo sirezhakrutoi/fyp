@@ -41,7 +41,6 @@ fun GoodImportModal(
     val context = LocalContext.current
     val settings by vm.settings.collectAsState()
     val report by vm.lastGoodReport.collectAsState()
-    val mats by vm.inventoryMaterials.collectAsState()
     val chars by vm.accountCharacters.collectAsState()
     val weapons by vm.accountWeapons.collectAsState()
     val artifacts by vm.accountArtifacts.collectAsState()
@@ -57,13 +56,13 @@ fun GoodImportModal(
     }
 
     FypGameModal(
-        title = if (ru) "Импорт инвентаря GOOD" else "Import GOOD Inventory",
-        subtitle = if (ru) "Материалы, персонажи, оружие и артефакты" else "Materials, characters, weapons & artifacts",
+        title = if (ru) "Импорт профиля GOOD" else "Import GOOD Profile",
+        subtitle = if (ru) "Персонажи, оружие и артефакты" else "Characters, weapons & artifacts",
         onDismiss = onDismiss,
     ) {
         Text(
-            text = if (ru) "Загрузите экспорт формата GOOD (.json) из Inventory Kamera, Artiscan или Genshin Optimizer. Все данные хранятся строго локально на телефоне."
-            else "Import a GOOD (.json) export from Inventory Kamera, Artiscan, or Genshin Optimizer. Stored 100% locally on device.",
+            text = if (ru) "Загрузите экспорт формата GOOD (.json) из Inventory Kamera, Artiscan или Genshin Optimizer. Импортируются персонажи, оружие и артефакты (материалы ведутся отдельно внутри целей Планировщика)."
+            else "Import a GOOD (.json) export from Inventory Kamera, Artiscan, or Genshin Optimizer. Imports characters, weapons, and artifacts (materials are tracked per goal inside Planner).",
             style = MaterialTheme.typography.bodySmall,
             color = FypColors.TextSecondary,
         )
@@ -84,8 +83,8 @@ fun GoodImportModal(
                 color = FypColors.Gold,
             )
             Text(
-                text = if (ru) "Материалы: ${mats.size} · Персонажи: ${chars.size} · Оружие: ${weapons.size} · Артефакты: ${artifacts.size}"
-                else "Materials: ${mats.size} · Characters: ${chars.size} · Weapons: ${weapons.size} · Artifacts: ${artifacts.size}",
+                text = if (ru) "Персонажи: ${chars.size} · Оружие: ${weapons.size} · Артефакты: ${artifacts.size}"
+                else "Characters: ${chars.size} · Weapons: ${weapons.size} · Artifacts: ${artifacts.size}",
                 style = MaterialTheme.typography.bodySmall.tnum(),
                 color = FypColors.TextPrimary,
             )
@@ -128,13 +127,13 @@ fun GoodImportModal(
                     color = FypColors.SemOk,
                 )
                 Text(
-                    text = if (ru) "Импортировано: ${rep.materialsImported} мат., ${rep.charactersImported} перс., ${rep.weaponsImported} оруж., ${rep.artifactsImported} арт."
-                    else "Imported: ${rep.materialsImported} mats, ${rep.charactersImported} chars, ${rep.weaponsImported} weapons, ${rep.artifactsImported} artifacts",
+                    text = if (ru) "Импортировано: ${rep.charactersImported} перс., ${rep.weaponsImported} оруж., ${rep.artifactsImported} арт."
+                    else "Imported: ${rep.charactersImported} chars, ${rep.weaponsImported} weapons, ${rep.artifactsImported} artifacts",
                     style = MaterialTheme.typography.bodySmall.tnum(),
                     color = FypColors.TextPrimary,
                 )
                 if (rep.totalUnmapped > 0) {
-                    val allUnmapped = (rep.unmappedCharacters + rep.unmappedWeapons + rep.unmappedMaterials)
+                    val allUnmapped = (rep.unmappedCharacters + rep.unmappedWeapons)
                     Text(
                         text = if (ru) "Нераспознано ключей (${rep.totalUnmapped}): ${allUnmapped.take(12).joinToString(", ")}"
                         else "Unrecognized keys (${rep.totalUnmapped}): ${allUnmapped.take(12).joinToString(", ")}",

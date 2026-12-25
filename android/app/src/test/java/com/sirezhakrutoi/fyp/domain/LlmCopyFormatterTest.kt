@@ -128,18 +128,27 @@ class LlmCopyFormatterTest {
         assertTrue(exaBtns[1].content.contains("R1:"))
         assertTrue(exaBtns[1].content.contains("R5:"))
         assertNoMarkdown(exaBtns[1].content)
+
+        // 7. Amos' Bow (15502) MUST be mapped as Bow ("Стрелковое"), NEVER Sword!
+        val amos = weapons.getValue("15502")
+        assertEquals("Bow", amos.weaponType)
+        val amosBtns = LlmCopyFormatter.weaponButtons(amos, "ru")
+        assertTrue("Amos' Bow must say Стрелковое", amosBtns[0].content.contains("Стрелковое"))
+        assertFalse("Amos' Bow must NOT say Одноручный меч", amosBtns[0].content.contains("Одноручный меч"))
     }
 
     @Test
-    fun `dictionary tooltips are included for matching scopes`() {
+    fun `dictionary tooltips are included for matching scopes and custom Traveler name is respected`() {
         val ch = CharacterRecord(
-            id = "test_dict",
-            name = "Test",
+            id = "10000007-pyro",
+            name = "Путешественник",
             rarity = 5,
+            isTraveler = true,
             talents = listOf(TalentEntry("skill", 2, "Skill", "Triggers Special State")),
             dictionary = listOf(DictionaryTerm("N1", "Special State", "Verbatim tooltip explanation", "talent")),
         )
-        val text = LlmCopyFormatter.formatCharacterBaseKit(ch, "en", includeC1 = false)
+        val text = LlmCopyFormatter.characterButtons(ch, "en", displayNameOverride = "Люмин").first().content
+        assertTrue(text.startsWith("Люмин ("))
         assertTrue(text.contains("IN-GAME TERM TOOLTIPS"))
         assertTrue(text.contains("Special State: Verbatim tooltip explanation"))
         assertNoMarkdown(text)

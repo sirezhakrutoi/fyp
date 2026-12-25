@@ -2,6 +2,7 @@ package com.sirezhakrutoi.fyp.data.repo
 
 import android.content.Context
 import com.sirezhakrutoi.fyp.data.model.AppConfigRecord
+import com.sirezhakrutoi.fyp.data.model.ArtifactSetRecord
 import com.sirezhakrutoi.fyp.data.model.BossGuideRecord
 import com.sirezhakrutoi.fyp.data.model.CharacterRecord
 import com.sirezhakrutoi.fyp.data.model.DungeonsDataset
@@ -13,7 +14,6 @@ import com.sirezhakrutoi.fyp.data.model.PromoCodeRecord
 import com.sirezhakrutoi.fyp.data.model.WeaponRecord
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -22,8 +22,9 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
- * Loads FYP datasets from on-device cache (seeded from assets/seed/ on first launch)
- * and syncs strictly from the dedicated `data` branch on GitHub:
+ * Loads FYP datasets from on-device cache (seeded from assets/seed/ on first launch or whenever
+ * a newer app release bundles a fresher seed schema/timestamp) and syncs strictly from the
+ * dedicated `data` branch on GitHub:
  *   https://raw.githubusercontent.com/sirezhakrutoi/fyp/data/generated/
  * plus direct live refresh of promo codes from hoyo-codes.seria.moe.
  */
@@ -39,6 +40,7 @@ class DatasetSyncRepository(private val context: Context) {
             "characters_en.json",
             "weapons_ru.json",
             "weapons_en.json",
+            "artifacts.json",
             "materials.json",
             "dungeons.json",
             "kqm_guides.json",
@@ -61,8 +63,21 @@ class DatasetSyncRepository(private val context: Context) {
     private val cacheDir: File
         get() = File(context.filesDir, "dataset_cache").apply { if (!exists()) mkdirs() }
 
+    /**
+     * Returns true on first launch OR after upgrading to a newer FYP APK whose bundled seed
+     * has a newer schema/timestamp or additional files (e.g. artifacts.json).
+     */
     fun needsInitialSeedUnpack(): Boolean {
-        return !File(cacheDir, "manifest.json").exists() || !File(cacheDir, "characters_ru.json").exists()
+        if (DATASET_FILES.any { !File(cacheDir, it).exists() }) return true
+        val cachedManifest = runCatching {
+            json.decodeFromString<ManifestRecord>(File(cacheDir, "manifest.json").readText(Charsets.UTF_8))
+        }.getOrNull() ?: return true
+        val seedManifest = runCatching {
+            val raw = context.assets.open("seed/manifest.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            json.decodeFromString<ManifestRecord>(raw)
+        }.getOrNull() ?: return false
+        return seedManifest.schemaVersion > cachedManifest.schemaVersion ||
+            seedManifest.generatedAt > cachedManifest.generatedAt
     }
 
     suspend fun unpackSeedIfNeeded(onProgress: (Float, String) -> Unit = { _, _ -> }): Boolean = withContext(Dispatchers.IO) {
@@ -70,9 +85,11 @@ class DatasetSyncRepository(private val context: Context) {
         val total = DATASET_FILES.size.toFloat()
         DATASET_FILES.forEachIndexed { idx, fileName ->
             onProgress((idx + 0.3f) / total, fileName)
-            context.assets.open("seed/$fileName").use { input ->
-                File(cacheDir, fileName).outputStream().use { output ->
-                    input.copyTo(output)
+            runCatching {
+                context.assets.open("seed/$fileName").use { input ->
+                    File(cacheDir, fileName).outputStream().use { output ->
+                        input.copyTo(output)
+                    }
                 }
             }
             onProgress((idx + 1f) / total, fileName)
@@ -89,7 +106,9 @@ class DatasetSyncRepository(private val context: Context) {
             return if (cached.exists()) {
                 cached.readText(Charsets.UTF_8)
             } else {
-                context.assets.open("seed/$name").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                runCatching {
+                    context.assets.open("seed/$name").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }.getOrDefault("")
             }
         }
 
@@ -101,9 +120,10 @@ class DatasetSyncRepository(private val context: Context) {
         val charsRu = runCatching { json.decodeFromString<List<CharacterRecord>>(readText("characters_ru.json")) }.getOrDefault(emptyList())
         val charsEn = runCatching { json.decodeFromString<List<CharacterRecord>>(readText("characters_en.json")) }.getOrDefault(emptyList())
 
-        onProgress(0.55f, "weapons")
+        onProgress(0.55f, "weapons & artifacts")
         val weaponsRu = runCatching { json.decodeFromString<List<WeaponRecord>>(readText("weapons_ru.json")) }.getOrDefault(emptyList())
         val weaponsEn = runCatching { json.decodeFromString<List<WeaponRecord>>(readText("weapons_en.json")) }.getOrDefault(emptyList())
+        val artifacts = runCatching { json.decodeFromString<List<ArtifactSetRecord>>(readText("artifacts.json")) }.getOrDefault(emptyList())
 
         onProgress(0.75f, "materials & dungeons")
         val materials = runCatching { json.decodeFromString<Map<String, MaterialRecord>>(readText("materials.json")) }.getOrDefault(emptyMap())
@@ -122,6 +142,7 @@ class DatasetSyncRepository(private val context: Context) {
             charactersEn = charsEn,
             weaponsRu = weaponsRu,
             weaponsEn = weaponsEn,
+            artifactSets = artifacts,
             materials = materials,
             dungeons = dungeons,
             kqmGuides = kqm,
@@ -145,7 +166,7 @@ class DatasetSyncRepository(private val context: Context) {
                 onProgress(idx / total, fileName)
                 val req = Request.Builder()
                     .url("$REMOTE_DATA_BASE/$fileName")
-                    .header("User-Agent", "FYP-Android/1.0")
+                    .header("User-Agent", "FYP-Android/1.0.2")
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
@@ -156,7 +177,6 @@ class DatasetSyncRepository(private val context: Context) {
                 }
                 onProgress((idx + 0.85f) / total, fileName)
             }
-            // Swap staged files into active cache
             DATASET_FILES.forEach { fileName ->
                 File(stagingDir, fileName).copyTo(File(cacheDir, fileName), overwrite = true)
             }
@@ -176,12 +196,11 @@ class DatasetSyncRepository(private val context: Context) {
         val rewards: List<String> = emptyList(),
     )
 
-    /** Direct live refresh of active promo codes from hoyo-codes.seria.moe. */
     suspend fun refreshPromoCodesLive(): Result<List<PromoCodeRecord>> = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()
                 .url(PROMO_LIVE_URL)
-                .header("User-Agent", "FYP-Android/1.0")
+                .header("User-Agent", "FYP-Android/1.0.2")
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")

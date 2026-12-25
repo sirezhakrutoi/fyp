@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
@@ -65,8 +66,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sirezhakrutoi.fyp.BuildConfig
 import com.sirezhakrutoi.fyp.domain.ExternalLinksHelper
+import com.sirezhakrutoi.fyp.domain.TodayDungeonResolver
 import com.sirezhakrutoi.fyp.ui.FypViewModel
 import com.sirezhakrutoi.fyp.ui.components.FypCard
+import com.sirezhakrutoi.fyp.ui.components.FypGameModal
 import com.sirezhakrutoi.fyp.ui.components.FypOutlinedButton
 import com.sirezhakrutoi.fyp.ui.components.FypParchmentButton
 import com.sirezhakrutoi.fyp.ui.components.FypSegmentBar
@@ -86,6 +89,7 @@ fun MoreScreen(vm: FypViewModel) {
     val ru = lang == "ru"
 
     var onlyUnredeemed by remember { mutableStateOf(false) }
+    var showResetConfirm by remember { mutableStateOf(false) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         vm.setResinNotifyEnabled(granted)
@@ -125,7 +129,7 @@ fun MoreScreen(vm: FypViewModel) {
     ) {
         item {
             Column {
-                Text(if (ru) "Ещё" else "More", style = MaterialTheme.typography.titleLarge)
+                Text(if (ru) "Ещё" else "More", style = MaterialTheme.typography.titleLarge, color = FypColors.TextPrimary)
                 Text(
                     text = if (ru) "Карта, отметка, промокоды и параметры" else "Map, check-in, promo codes & settings",
                     style = MaterialTheme.typography.bodySmall,
@@ -159,7 +163,7 @@ fun MoreScreen(vm: FypViewModel) {
             }
         }
 
-        // Promo Codes Card (Redeem + Activated toggle + Unredeemed filter + Clipboard fallback!)
+        // Promo Codes Card (Redeem opens ?code=... directly without touching clipboard; explicit tap/icon copies code!)
         item {
             FypCard(padding = PaddingValues(12.dp)) {
                 Row(
@@ -168,7 +172,7 @@ fun MoreScreen(vm: FypViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(if (ru) "Промокоды" else "Promo Codes", style = MaterialTheme.typography.titleMedium)
+                        Text(if (ru) "Промокоды" else "Promo Codes", style = MaterialTheme.typography.titleMedium, color = FypColors.TextPrimary)
                         Text(
                             text = if (ru) "Активных: ${dataset.promoCodes.size} · Активировано: ${dataset.promoCodes.count { it.code.uppercase() in redeemed }}"
                             else "Active: ${dataset.promoCodes.size} · Redeemed: ${dataset.promoCodes.count { it.code.uppercase() in redeemed }}",
@@ -235,7 +239,15 @@ fun MoreScreen(vm: FypViewModel) {
                                     )
                                 }
                                 Spacer(Modifier.width(4.dp))
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            ExternalLinksHelper.copyToClipboard(context, "Promo Code", promo.code)
+                                            vm.showMessage(if (ru) "Код ${promo.code} скопирован" else "Copied ${promo.code}")
+                                        },
+                                ) {
                                     Text(
                                         text = promo.code,
                                         style = MaterialTheme.typography.titleSmall.tnum(),
@@ -251,18 +263,26 @@ fun MoreScreen(vm: FypViewModel) {
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Spacer(Modifier.width(8.dp))
+                                IconButton(
+                                    onClick = {
+                                        ExternalLinksHelper.copyToClipboard(context, "Promo Code", promo.code)
+                                        vm.showMessage(if (ru) "Код ${promo.code} скопирован" else "Copied ${promo.code}")
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = if (ru) "Копировать" else "Copy",
+                                        tint = FypColors.TextSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(4.dp))
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
                                     color = FypColors.Parchment,
                                     modifier = Modifier.clickable {
-                                        // Copy code to clipboard as fallback + open official HoYoverse ?code=... redeem page!
-                                        ExternalLinksHelper.copyToClipboard(context, "Promo Code", promo.code)
                                         vm.markPromoRedeemed(promo.code)
-                                        vm.showMessage(
-                                            if (ru) "Код ${promo.code} скопирован и открыт для активации"
-                                            else "Code ${promo.code} copied & opened",
-                                        )
                                         ExternalLinksHelper.openUrl(
                                             context,
                                             ExternalLinksHelper.promoRedeemUrl(promo.code, lang),
@@ -286,8 +306,15 @@ fun MoreScreen(vm: FypViewModel) {
 
         // Complete Settings / Параметры Card
         item {
+            val localResetClock = remember(settings.server) {
+                TodayDungeonResolver.localResetClockText(settings.server)
+            }
+            val resetCountdown = remember(settings.server, lang) {
+                TodayDungeonResolver.nextResetCountdown(settings.server, lang)
+            }
+
             FypCard(padding = PaddingValues(14.dp)) {
-                Text(if (ru) "Параметры" else "Settings", style = MaterialTheme.typography.titleMedium)
+                Text(if (ru) "Параметры" else "Settings", style = MaterialTheme.typography.titleMedium, color = FypColors.TextPrimary)
                 Spacer(Modifier.height(10.dp))
 
                 // Language RU / EN
@@ -301,8 +328,18 @@ fun MoreScreen(vm: FypViewModel) {
 
                 Spacer(Modifier.height(12.dp))
 
-                // Server EU / Asia / NA (for 04:00 domain reset)
-                Text(if (ru) "Сервер сброса (04:00)" else "Server Reset (04:00)", style = MaterialTheme.typography.labelMedium, color = FypColors.TextSecondary)
+                // Server EU / Asia / NA (04:00 server reset converted accurately to device local timezone!)
+                Text(
+                    text = if (ru) "Сервер сброса (04:00 сервера)" else "Daily Reset Server (04:00 server)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = FypColors.TextSecondary,
+                )
+                Text(
+                    text = if (ru) "По вашему времени: $localResetClock · до сброса $resetCountdown"
+                    else "Your local time: $localResetClock · resets in $resetCountdown",
+                    style = MaterialTheme.typography.labelSmall.tnum(),
+                    color = FypColors.Gold,
+                )
                 Spacer(Modifier.height(6.dp))
                 val servers = listOf("EU", "Asia", "NA")
                 FypSegmentBar(
@@ -327,7 +364,8 @@ fun MoreScreen(vm: FypViewModel) {
                 // Toggles: Показывать бету, Уведомления смолы, Скрыть баннер Новичка
                 SettingToggleRow(
                     title = if (ru) "Показывать бету" else "Show Beta Content",
-                    subtitle = if (ru) "Подключает персонажей будущих версий (Lunaris)" else "Shows upcoming beta characters (Lunaris)",
+                    subtitle = if (ru) "Бета-персонажи с полными китами и бета-баффы старых героев (Lunaris)"
+                    else "Upcoming beta characters with full kits & beta buffs for existing characters (Lunaris)",
                     checked = settings.showBeta,
                     onCheckedChange = { vm.setShowBeta(it) },
                 )
@@ -363,6 +401,7 @@ fun MoreScreen(vm: FypViewModel) {
                     Text(
                         text = if (ru) "Локальная база данных" else "Local Game Dataset",
                         style = MaterialTheme.typography.titleSmall,
+                        color = FypColors.TextPrimary,
                     )
                     Text(
                         text = if (ru) "Версия: ${settings.datasetVersion.ifBlank { dataset.manifest.dataVersion }} · Обновлено: ${settings.lastSyncIso.take(10).ifBlank { dataset.manifest.generatedAt.take(10) }}"
@@ -421,8 +460,8 @@ fun MoreScreen(vm: FypViewModel) {
 
                 Spacer(Modifier.height(12.dp))
 
-                // Feedback -> GitHub Issues (bug report prefills ONLY FYP version, Android version, device model)
-                Text(if (ru) "Обратная связь (GitHub Issues)" else "Feedback (GitHub Issues)", style = MaterialTheme.typography.labelMedium, color = FypColors.TextSecondary)
+                // Feedback -> Telegram Bot (@fyp_support_bot)
+                Text(if (ru) "Обратная связь" else "Feedback", style = MaterialTheme.typography.labelMedium, color = FypColors.TextSecondary)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     FypOutlinedButton(
@@ -439,6 +478,18 @@ fun MoreScreen(vm: FypViewModel) {
                     )
                 }
 
+                Spacer(Modifier.height(14.dp))
+
+                // Full Reset of all user data & settings (with confirmation modal)
+                FypOutlinedButton(
+                    text = if (ru) "Сбросить все данные" else "Reset All Data",
+                    icon = Icons.Rounded.DeleteForever,
+                    accentColor = FypColors.SemDanger,
+                    borderColor = FypColors.SemDanger.copy(alpha = 0.65f),
+                    onClick = { showResetConfirm = true },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
                 Spacer(Modifier.height(10.dp))
                 Text(
                     text = "FYP (ИНП) v${BuildConfig.VERSION_NAME} · 100% ${if (ru) "локально на устройстве" else "local on-device"}",
@@ -449,6 +500,43 @@ fun MoreScreen(vm: FypViewModel) {
         }
 
         item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    if (showResetConfirm) {
+        FypGameModal(
+            title = if (ru) "Сбросить все данные?" else "Reset all data?",
+            subtitle = if (ru) "Действие необратимо" else "This action cannot be undone",
+            onDismiss = { showResetConfirm = false },
+        ) {
+            Text(
+                text = if (ru) {
+                    "Будут удалены все цели планировщика, прогресс и остатки, импортированные персонажи/оружие/артефакты GOOD, профиль ГГ, история круток, промокоды и настройки приложения. Локальная база данных игры останется на месте."
+                } else {
+                    "This will erase all planner goals, progress and stocks, GOOD characters/weapons/artifacts, Traveler profile, wish history, redeemed codes, and app settings. The local game dataset will remain intact."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = FypColors.TextSecondary,
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                FypOutlinedButton(
+                    text = if (ru) "Отмена" else "Cancel",
+                    onClick = { showResetConfirm = false },
+                    modifier = Modifier.weight(1f),
+                )
+                FypOutlinedButton(
+                    text = if (ru) "Сбросить всё" else "Reset All",
+                    icon = Icons.Rounded.DeleteForever,
+                    accentColor = FypColors.SemDanger,
+                    borderColor = FypColors.SemDanger,
+                    onClick = {
+                        showResetConfirm = false
+                        vm.resetAllUserData()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
     }
 }
 

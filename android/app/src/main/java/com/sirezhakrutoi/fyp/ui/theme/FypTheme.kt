@@ -1,9 +1,11 @@
 package com.sirezhakrutoi.fyp.ui.theme
 
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -30,7 +32,7 @@ private val FypDarkScheme = darkColorScheme(
 
 // IMPORTANT: Never hardcode `color` on Typography TextStyles — leave Color.Unspecified so
 // LocalContentColor (e.g., dark ParchmentInk on light Parchment buttons, light TextPrimary on dark surfaces)
-// ALWAYS propagates cleanly without white-on-light contrast bugs!
+// ALWAYS propagates cleanly without white-on-light or dark-on-dark contrast bugs!
 val FypTypography = Typography(
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -105,6 +107,9 @@ fun FypTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = FypDarkScheme,
         typography = FypTypography,
-        content = content,
-    )
+    ) {
+        CompositionLocalProvider(LocalContentColor provides FypColors.TextPrimary) {
+            content()
+        }
+    }
 }

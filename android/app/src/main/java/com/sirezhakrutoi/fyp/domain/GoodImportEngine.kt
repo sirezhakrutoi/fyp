@@ -43,8 +43,9 @@ data class GoodImportOutcome(
 
 /**
  * Parses GOOD (Genshin Open Object Description) v1/v2/v3 JSON exports:
- *  - materials, characters, weapons, AND artifacts (AccountArtifactEntity).
- *  - Never silently drops unknown keys: lists all unrecognized keys in GoodImportReport.
+ *  - characters, weapons, and artifacts (AccountArtifactEntity).
+ *  - Materials are intentionally NOT imported from GOOD (tracked directly in Planner goals).
+ *  - Never silently drops unknown keys: lists unrecognized characters/weapons in GoodImportReport.
  *  - Detects whether Traveler is missing (e.g. Inventory Kamera Cyrillic name bug) so
  *    FYP can automatically prompt the Traveler Setup Wizard.
  */
@@ -59,23 +60,15 @@ object GoodImportEngine {
         rawJson: String,
         charactersCatalog: List<CharacterRecord>,
         weaponsCatalog: List<WeaponRecord>,
-        materialsCatalog: Map<String, MaterialRecord>,
+        @Suppress("UNUSED_PARAMETER") materialsCatalog: Map<String, MaterialRecord> = emptyMap(),
     ): Result<GoodImportOutcome> = runCatching {
         val root = json.parseToJsonElement(rawJson).jsonObject
         val format = root["format"]?.jsonPrimitive?.content.orEmpty()
-        require(format.equals("GOOD", ignoreCase = true) || root.containsKey("materials") || root.containsKey("characters") || root.containsKey("artifacts")) {
+        require(format.equals("GOOD", ignoreCase = true) || root.containsKey("characters") || root.containsKey("weapons") || root.containsKey("artifacts")) {
             "Файл не соответствует формату GOOD"
         }
         val version = root["version"]?.jsonPrimitive?.intOrNull ?: 2
         val source = root["source"]?.jsonPrimitive?.content.orEmpty()
-
-        // Build lookup indices (goodKey normalized + English name normalized)
-        val matLookup = HashMap<String, MaterialRecord>()
-        for (m in materialsCatalog.values) {
-            if (m.goodKey.isNotBlank()) matLookup[normKey(m.goodKey)] = m
-            if (m.nameEn.isNotBlank()) matLookup[normKey(m.nameEn)] = m
-            matLookup[m.id] = m
-        }
 
         val charLookup = HashMap<String, CharacterRecord>()
         for (c in charactersCatalog) {
@@ -83,7 +76,6 @@ object GoodImportEngine {
             if (c.name.isNotBlank()) charLookup[normKey(c.name)] = c
             charLookup[c.id.lowercase()] = c
         }
-        // Common GOOD aliases
         val charAliases = mapOf(
             "traveler" to "10000005-anemo",
             "traveleranemo" to "10000005-anemo",
@@ -115,23 +107,11 @@ object GoodImportEngine {
             weaponLookup[w.id] = w
         }
 
-        // 1. Materials
-        val importedMaterials = mutableListOf<InventoryMaterialEntity>()
-        val unmappedMaterials = mutableListOf<String>()
-        val rawMats = root["materials"] as? JsonObject
-        if (rawMats != null) {
-            for ((k, v) in rawMats) {
-                val count = (v as? JsonPrimitive)?.intOrNull ?: continue
-                val matched = matLookup[normKey(k)] ?: matLookup[k]
-                if (matched != null) {
-                    importedMaterials.add(InventoryMaterialEntity(matched.id, k, count.coerceAtLeast(0)))
-                } else {
-                    unmappedMaterials.add(k)
-                }
-            }
-        }
+        // Materials are intentionally NOT imported from GOOD (tracked per-goal in Planner).
+        val importedMaterials = emptyList<InventoryMaterialEntity>()
+        val unmappedMaterials = emptyList<String>()
 
-        // 2. Characters
+        // 1. Characters
         val importedChars = mutableListOf<AccountCharacterEntity>()
         val unmappedChars = mutableListOf<String>()
         var foundTraveler = false
@@ -165,7 +145,7 @@ object GoodImportEngine {
             }
         }
 
-        // 3. Weapons
+        // 2. Weapons
         val importedWeapons = mutableListOf<AccountWeaponEntity>()
         val unmappedWeapons = mutableListOf<String>()
         val rawWeapons = root["weapons"] as? JsonArray
@@ -196,7 +176,7 @@ object GoodImportEngine {
             }
         }
 
-        // 4. Artifacts (ALWAYS parsed and stored for Traveler Wizard & future Optimizer!)
+        // 3. Artifacts (ALWAYS parsed and stored for Traveler Wizard & future Optimizer!)
         val importedArtifacts = mutableListOf<AccountArtifactEntity>()
         val rawArtifacts = root["artifacts"] as? JsonArray
         if (rawArtifacts != null) {
@@ -226,11 +206,11 @@ object GoodImportEngine {
         val report = GoodImportReport(
             formatVersion = version,
             source = source,
-            materialsImported = importedMaterials.size,
+            materialsImported = 0,
             charactersImported = importedChars.size,
             weaponsImported = importedWeapons.size,
             artifactsImported = importedArtifacts.size,
-            unmappedMaterials = unmappedMaterials.distinct(),
+            unmappedMaterials = unmappedMaterials,
             unmappedCharacters = unmappedChars.distinct(),
             unmappedWeapons = unmappedWeapons.distinct(),
             travelerMissing = !foundTraveler && (rawChars != null && rawChars.isNotEmpty()),

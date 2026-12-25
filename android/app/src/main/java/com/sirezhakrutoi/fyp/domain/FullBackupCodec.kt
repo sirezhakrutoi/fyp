@@ -19,7 +19,7 @@ import java.time.Instant
 @Serializable
 data class FullBackupPayload(
     val format: String = "fyp-backup-v1",
-    val appVersion: String = "1.0.1",
+    val appVersion: String = "1.0.2",
     val exportedAt: String = Instant.now().toString(),
     val settings: AppSettings = AppSettings(),
     val tasks: List<PlannerTaskEntity> = emptyList(),

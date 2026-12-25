@@ -35,6 +35,8 @@ import com.sirezhakrutoi.fyp.domain.ResinNotificationScheduler
 import com.sirezhakrutoi.fyp.domain.ResourceCalculatorEngine
 import com.sirezhakrutoi.fyp.domain.TodayDungeonResolver
 import com.sirezhakrutoi.fyp.domain.WishImportEngine
+import com.sirezhakrutoi.fyp.ui.modals.PlannerGoalDraft
+import com.sirezhakrutoi.fyp.ui.screens.resolveArchiveCharName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,11 +71,12 @@ data class CalcConfigState(
     val selectedCharacterId: String = "10000098", // Clorinde fallback until dataset loads
     val selectedWeaponId: String = "11521",       // Exaiphanes Blade
     val currentLevel: Int = 1,
+    val currentAscended: Boolean = false,
     val targetLevel: Int = 90,
+    val targetAscended: Boolean = false,
     val highCapTarget: Int = 90,                  // 90, 95, or 100
     val currentTalents: Triple<Int, Int, Int> = Triple(1, 1, 1),
     val targetTalents: Triple<Int, Int, Int> = Triple(1, 10, 10),
-    val useInventory: Boolean = true,
 )
 
 class FypViewModel(application: Application) : AndroidViewModel(application) {
@@ -368,37 +371,34 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         ResinNotificationScheduler.reschedule(appContext, s.resinNotifyEnabled, clamped, now, s.language)
     }
 
-    // --- Planner CRUD, Reordering, Logical Subtask Completion & JSON Import/Export ---
+    // --- Planner CRUD, Reordering, Logical Subtask Completion, 3:1 Alchemy & JSON Import/Export ---
 
-    fun saveTask(
-        existingTaskId: String?,
-        title: String,
-        notes: String,
-        priority: String,
-        category: String,
-        subtasksDraft: List<PlannerSubtaskEntity>,
-    ) = viewModelScope.launch {
-        val id = existingTaskId ?: UUID.randomUUID().toString()
+    fun saveGoalDraft(draft: PlannerGoalDraft) = viewModelScope.launch {
+        val id = draft.existingTaskId ?: UUID.randomUUID().toString()
         val existing = tasks.value.firstOrNull { it.task.id == id }
         val sortOrder = existing?.task?.sortOrder ?: ((tasks.value.maxOfOrNull { it.task.sortOrder } ?: -1) + 1)
+        val cleanArtIds = draft.artifactSetIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val taskEntity = PlannerTaskEntity(
             id = id,
-            title = title.trim(),
-            notes = notes.trim(),
-            priority = priority,
-            category = category,
+            title = draft.title.trim(),
+            notes = draft.notes.trim(),
+            priority = draft.priority,
+            category = draft.category,
             sortOrder = sortOrder,
             completed = existing?.task?.completed ?: false,
-            characterId = existing?.task?.characterId,
-            weaponId = existing?.task?.weaponId,
-            estimatedResin = existing?.task?.estimatedResin ?: 0,
+            characterId = draft.characterId,
+            weaponId = draft.weaponId,
+            artifactSetId = cleanArtIds.firstOrNull(),
+            artifactSetIdsCsv = cleanArtIds.joinToString(","),
+            goalMetaJson = existing?.task?.goalMetaJson.orEmpty(),
+            estimatedResin = draft.estimatedResin.coerceAtLeast(0),
             createdAt = existing?.task?.createdAt ?: System.currentTimeMillis(),
         )
         db.plannerDao().upsertTask(taskEntity)
         db.plannerDao().deleteSubtasksForTask(id)
-        val fixedSubs = subtasksDraft.mapIndexed { idx, s ->
+        val fixedSubs = draft.subtasks.mapIndexed { idx, s ->
             val tgt = s.target.coerceAtLeast(1)
-            val cur = s.current.coerceIn(0, tgt)
+            val cur = s.current.coerceAtLeast(0)
             s.copy(
                 id = s.id.ifBlank { UUID.randomUUID().toString() },
                 taskId = id,
@@ -409,6 +409,31 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (fixedSubs.isNotEmpty()) db.plannerDao().upsertSubtasks(fixedSubs)
+    }
+
+    fun saveTask(
+        existingTaskId: String?,
+        title: String,
+        notes: String,
+        priority: String,
+        category: String,
+        subtasksDraft: List<PlannerSubtaskEntity>,
+    ) = viewModelScope.launch {
+        val existing = existingTaskId?.let { eid -> tasks.value.firstOrNull { it.task.id == eid } }
+        saveGoalDraft(
+            PlannerGoalDraft(
+                existingTaskId = existingTaskId,
+                title = title,
+                notes = notes,
+                priority = priority,
+                category = category,
+                characterId = existing?.task?.characterId,
+                weaponId = existing?.task?.weaponId,
+                artifactSetIds = existing?.task?.artifactSetIds().orEmpty(),
+                estimatedResin = existing?.task?.estimatedResin ?: 0,
+                subtasks = subtasksDraft,
+            ),
+        )
     }
 
     fun deleteTask(taskId: String) = viewModelScope.launch {
@@ -440,7 +465,7 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         val updated = if (markDone) {
             subtask.copy(
                 previousCurrent = if (subtask.current < subtask.target) subtask.current else subtask.previousCurrent,
-                current = subtask.target,
+                current = maxOf(subtask.current, subtask.target),
                 done = true,
             )
         } else {
@@ -458,21 +483,65 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         db.plannerDao().upsertSubtask(updated)
     }
 
+    /** Updates subtask real stock; allows current > target so lower-tier surplus feeds 3:1 alchemy. */
     fun updateSubtaskCount(subtask: PlannerSubtaskEntity, newCurrent: Int) = viewModelScope.launch {
-        val clamped = newCurrent.coerceIn(0, subtask.target)
+        val clean = newCurrent.coerceAtLeast(0)
         db.plannerDao().upsertSubtask(
             subtask.copy(
-                current = clamped,
+                current = clean,
                 previousCurrent = null,
-                done = clamped >= subtask.target,
+                done = clean >= subtask.target,
             ),
         )
+    }
+
+    /** Updates real account stock across all tiers of a craftable chain for live in-planner 3:1 alchemy. */
+    fun updatePlannerChainStock(
+        ownerTask: PlannerTaskWithSubtasks,
+        stockByMatId: Map<String, Int>,
+    ) = viewModelScope.launch {
+        val ds = _dataset.value
+        val matchedMatIds = mutableSetOf<String>()
+        val updatedSubtasks = mutableListOf<PlannerSubtaskEntity>()
+        for (sub in ownerTask.subtasks) {
+            val mid = sub.materialId ?: continue
+            val qty = stockByMatId[mid] ?: continue
+            matchedMatIds.add(mid)
+            val clean = qty.coerceAtLeast(0)
+            updatedSubtasks.add(
+                sub.copy(
+                    current = clean,
+                    previousCurrent = null,
+                    done = clean >= sub.target,
+                ),
+            )
+        }
+        if (updatedSubtasks.isNotEmpty()) {
+            db.plannerDao().upsertSubtasks(updatedSubtasks)
+        }
+        val extraEntities = stockByMatId
+            .filterKeys { it !in matchedMatIds }
+            .map { (mid, qty) ->
+                InventoryMaterialEntity(
+                    materialId = mid,
+                    goodKey = ds.materials[mid]?.goodKey ?: "",
+                    count = qty.coerceAtLeast(0),
+                )
+            }
+        if (extraEntities.isNotEmpty()) {
+            db.inventoryDao().upsertMaterials(extraEntities)
+        }
     }
 
     fun importPlanJson(rawJson: String) = viewModelScope.launch {
         val lang = settings.value.language
         val startOrder = (tasks.value.maxOfOrNull { it.task.sortOrder } ?: -1) + 1
-        PlanJsonCodec.importFromJson(rawJson, startOrder)
+        PlanJsonCodec.importFromJson(
+            rawInput = rawJson,
+            startingSortOrder = startOrder,
+            dataset = _dataset.value,
+            lang = lang,
+        )
             .onSuccess { pairs ->
                 for ((task, subs) in pairs) {
                     db.plannerDao().upsertTask(task)
@@ -499,11 +568,15 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openCharacterInCalculator(charId: String) {
         val acc = accountCharacters.value.firstOrNull { it.characterId == charId }
+        val curLvl = acc?.level?.coerceIn(1, 90) ?: 1
+        val curAscended = acc?.let { ResourceCalculatorEngine.isAscendedAtBoundary(curLvl, it.ascension) } ?: false
         _calcConfig.value = _calcConfig.value.copy(
             mode = CalcMode.CHARACTER,
             selectedCharacterId = charId,
-            currentLevel = acc?.level?.coerceIn(1, 90) ?: 1,
+            currentLevel = curLvl,
+            currentAscended = curAscended,
             targetLevel = 90,
+            targetAscended = false,
             highCapTarget = 90,
             currentTalents = if (acc != null) {
                 Triple(acc.talentAuto.coerceIn(1, 10), acc.talentSkill.coerceIn(1, 10), acc.talentBurst.coerceIn(1, 10))
@@ -521,11 +594,15 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openWeaponInCalculator(weaponId: String) {
         val acc = accountWeapons.value.firstOrNull { it.weaponId == weaponId }
+        val curLvl = acc?.level?.coerceIn(1, 90) ?: 1
+        val curAscended = acc?.let { ResourceCalculatorEngine.isAscendedAtBoundary(curLvl, it.ascension) } ?: false
         _calcConfig.value = _calcConfig.value.copy(
             mode = CalcMode.WEAPON,
             selectedWeaponId = weaponId,
-            currentLevel = acc?.level?.coerceIn(1, 90) ?: 1,
+            currentLevel = curLvl,
+            currentAscended = curAscended,
             targetLevel = 90,
+            targetAscended = false,
         )
         selectTab(MainTab.CALC)
     }
@@ -545,11 +622,11 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         val cfg = _calcConfig.value
         val s = settings.value
         val ds = _dataset.value
-        val inv = inventoryMaterials.value
         val sortOrder = (tasks.value.maxOfOrNull { it.task.sortOrder } ?: -1) + 1
 
         val pair = if (cfg.mode == CalcMode.CHARACTER) {
             val ch = ds.characters(s.language, s.showBeta).firstOrNull { it.id == cfg.selectedCharacterId } ?: return@launch
+            val displayName = resolveArchiveCharName(ch, travelerProfile.value, s.language == "ru")
             val res = ResourceCalculatorEngine.calculateCharacter(
                 character = ch,
                 currentLevel = cfg.currentLevel,
@@ -557,10 +634,13 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
                 highCapTarget = cfg.highCapTarget,
                 currentTalents = cfg.currentTalents,
                 targetTalents = cfg.targetTalents,
-                inventory = inv,
+                inventory = emptyMap(),
                 materialsCatalog = ds.materials,
-                useInventory = cfg.useInventory,
+                useInventory = false,
                 lang = s.language,
+                currentAscended = cfg.currentAscended,
+                targetAscended = cfg.targetAscended,
+                displayNameOverride = displayName,
             )
             ResourceCalculatorEngine.toPlannerGoal(res, "characters", ch.id, null, sortOrder, s.language)
         } else {
@@ -569,10 +649,12 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
                 weapon = w,
                 currentLevel = cfg.currentLevel,
                 targetLevel = cfg.targetLevel,
-                inventory = inv,
+                inventory = emptyMap(),
                 materialsCatalog = ds.materials,
-                useInventory = cfg.useInventory,
+                useInventory = false,
                 lang = s.language,
+                currentAscended = cfg.currentAscended,
+                targetAscended = cfg.targetAscended,
             )
             ResourceCalculatorEngine.toPlannerGoal(res, "weapons", null, w.id, sortOrder, s.language)
         }
@@ -586,7 +668,7 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         selectTab(MainTab.PLAN)
     }
 
-    // --- GOOD Import & Traveler Setup Wizard ---
+    // --- GOOD Import (Characters, Weapons, Artifacts — NO Materials) & Traveler Setup Wizard ---
 
     fun importGoodJson(rawJson: String) = viewModelScope.launch {
         val ds = _dataset.value
@@ -596,14 +678,9 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
                 rawJson = rawJson,
                 charactersCatalog = ds.charactersEn.ifEmpty { ds.charactersRu },
                 weaponsCatalog = ds.weaponsEn.ifEmpty { ds.weaponsRu },
-                materialsCatalog = ds.materials,
             )
         }
         res.onSuccess { outcome ->
-            if (outcome.materials.isNotEmpty()) {
-                db.inventoryDao().clearMaterials()
-                db.inventoryDao().upsertMaterials(outcome.materials)
-            }
             if (outcome.characters.isNotEmpty()) {
                 db.inventoryDao().clearCharacters()
                 db.inventoryDao().upsertCharacters(outcome.characters)
@@ -619,9 +696,9 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
             _lastGoodReport.value = outcome.report
             showMessage(
                 if (lang == "ru") {
-                    "GOOD импортирован: ${outcome.report.materialsImported} мат., ${outcome.report.charactersImported} перс., ${outcome.report.weaponsImported} оруж., ${outcome.report.artifactsImported} арт."
+                    "GOOD импортирован: ${outcome.report.charactersImported} перс., ${outcome.report.weaponsImported} оруж., ${outcome.report.artifactsImported} арт."
                 } else {
-                    "GOOD imported: ${outcome.report.materialsImported} mats, ${outcome.report.charactersImported} chars, ${outcome.report.weaponsImported} weapons, ${outcome.report.artifactsImported} artifacts"
+                    "GOOD imported: ${outcome.report.charactersImported} chars, ${outcome.report.weaponsImported} weapons, ${outcome.report.artifactsImported} artifacts"
                 },
             )
             if (outcome.report.travelerMissing) {
@@ -715,6 +792,42 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
                 pity4 = newPity4.coerceIn(0, 10),
             ),
         )
+    }
+
+    /** Atomically updates pity counters and starting guarantee / Fate Point status from the Edit Pity dialog. */
+    fun updateManualBannerEdit(
+        bannerType: String,
+        newPity5: Int,
+        newPity4: Int,
+        newGuaranteed: Boolean? = null,
+        newFatePoints: Int? = null,
+    ) = viewModelScope.launch {
+        val current = bannerPityStates.value[bannerType] ?: CapturingRadianceEngine.defaultState(bannerType)
+        val cap = CapturingRadianceEngine.hardPityFor(bannerType)
+        val choices = CapturingRadianceEngine.availableOutcomes(current)
+        val updated = when (bannerType) {
+            CapturingRadianceEngine.BANNER_EVENT -> {
+                val g = if (newGuaranteed != null && choices.canToggleStatusManually) newGuaranteed else current.guaranteed
+                current.copy(
+                    pity5 = newPity5.coerceIn(0, cap),
+                    pity4 = newPity4.coerceIn(0, 10),
+                    guaranteed = g,
+                )
+            }
+            CapturingRadianceEngine.BANNER_WEAPON, CapturingRadianceEngine.BANNER_CHRONICLED -> {
+                val fp = newFatePoints?.coerceIn(0, 1) ?: current.fatePoints
+                current.copy(
+                    pity5 = newPity5.coerceIn(0, cap),
+                    pity4 = newPity4.coerceIn(0, 10),
+                    fatePoints = fp,
+                )
+            }
+            else -> current.copy(
+                pity5 = newPity5.coerceIn(0, cap),
+                pity4 = newPity4.coerceIn(0, 10),
+            )
+        }
+        db.wishDao().upsertPityState(updated)
     }
 
     fun toggleBannerStatus(bannerType: String) = viewModelScope.launch {
@@ -861,6 +974,7 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         FullBackupCodec.decode(rawJson).onSuccess { payload ->
             withContext(Dispatchers.IO) {
                 prefs.restoreFromBackup(payload.settings)
+                db.plannerDao().clearSubtasks()
                 db.plannerDao().clearTasks()
                 if (payload.tasks.isNotEmpty()) db.plannerDao().upsertTasks(payload.tasks)
                 if (payload.subtasks.isNotEmpty()) db.plannerDao().upsertSubtasks(payload.subtasks)
@@ -873,6 +987,7 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
                 if (payload.accountWeapons.isNotEmpty()) db.inventoryDao().upsertWeapons(payload.accountWeapons)
                 db.inventoryDao().clearArtifacts()
                 if (payload.accountArtifacts.isNotEmpty()) db.inventoryDao().upsertArtifacts(payload.accountArtifacts)
+                db.inventoryDao().clearTraveler()
                 payload.travelerProfile?.let { db.inventoryDao().upsertTraveler(it) }
 
                 db.wishDao().clearWishes()
@@ -897,6 +1012,37 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         }.onFailure { err ->
             showMessage(err.message ?: "Не удалось прочитать бэкап")
         }
+    }
+
+    /** Completely clears all user data (Room tables + DataStore user settings) while keeping the offline dataset. */
+    fun resetAllUserData() = viewModelScope.launch {
+        val currentLang = settings.value.language
+        val dsMeta = _dataset.value.manifest
+        withContext(Dispatchers.IO) {
+            db.plannerDao().clearSubtasks()
+            db.plannerDao().clearTasks()
+            db.inventoryDao().clearMaterials()
+            db.inventoryDao().clearCharacters()
+            db.inventoryDao().clearWeapons()
+            db.inventoryDao().clearArtifacts()
+            db.inventoryDao().clearTraveler()
+            db.wishDao().clearWishes()
+            db.wishDao().clearPityStates()
+            db.promoDao().clearRedeemed()
+            prefs.resetAll(dsMeta.dataVersion, dsMeta.generatedAt)
+        }
+        ResinNotificationScheduler.cancelAll(appContext)
+        _lastGoodReport.value = null
+        _pendingAuthkeyUrl.value = null
+        _calcConfig.value = CalcConfigState()
+        _tabBackStack.value = emptyList()
+        _activeTab.value = MainTab.PLAN
+        _showSettingsModal.value = false
+        _showFypMenu.value = false
+        showMessage(
+            if (currentLang == "ru") "Все данные и настройки сброшены"
+            else "All data and settings have been reset",
+        )
     }
 
     // --- Android Share Intent / File Routing ---

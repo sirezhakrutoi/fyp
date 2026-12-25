@@ -1,7 +1,6 @@
 # FYP (ИНП) — .gitignore
 
-# Private agent rules & local third-party skills (NEVER commit)
-GEMINI.md
+# Local third-party skills
 .agents/
 
 # Signing keystores, credentials & secrets (NEVER commit)

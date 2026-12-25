@@ -14,15 +14,25 @@ data class PlannerTaskEntity(
     @PrimaryKey val id: String,
     val title: String,
     val notes: String = "",
-    val priority: String = "P2",       // P1, P2, P3, P4
-    val category: String = "characters", // characters, weapons, artifacts, content, personal
+    val priority: String = "P2",         // P1, P2, P3, P4
+    val category: String = "characters", // characters, weapons, artifacts, personal
     val sortOrder: Int = 0,
     val completed: Boolean = false,
     val characterId: String? = null,
     val weaponId: String? = null,
+    val artifactSetId: String? = null,
+    val artifactSetIdsCsv: String = "",  // e.g. "15046,15026" for attached artifact set(s)
+    val goalMetaJson: String = "",       // optional JSON metadata (exact levels/ascensions/talents)
     val estimatedResin: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
-)
+) {
+    fun artifactSetIds(): List<String> {
+        val list = linkedSetOf<String>()
+        if (!artifactSetId.isNullOrBlank()) list.add(artifactSetId)
+        artifactSetIdsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { list.add(it) }
+        return list.toList()
+    }
+}
 
 @Entity(
     tableName = "planner_subtasks",

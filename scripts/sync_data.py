@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime as dt
+import difflib
 import json
 import os
 import re
@@ -72,6 +73,56 @@ WEAPON_TYPE_MAP = {
     "WEAPON_CATALYST": "Catalyst",
     "WEAPON_BOW": "Bow",
 }
+
+LOCALIZED_WEAPON_TYPE_MAP = {
+    "sword": "Sword",
+    "одноручное": "Sword",
+    "одноручный меч": "Sword",
+    "claymore": "Claymore",
+    "двуручное": "Claymore",
+    "двуручный меч": "Claymore",
+    "polearm": "Polearm",
+    "pole": "Polearm",
+    "древковое": "Polearm",
+    "копьё": "Polearm",
+    "catalyst": "Catalyst",
+    "катализатор": "Catalyst",
+    "bow": "Bow",
+    "стрелковое": "Bow",
+    "лук": "Bow",
+}
+
+
+def resolve_weapon_type(*candidates: Any) -> str:
+    """Resolve canonical weapon type from Yatta enum code or localized RU/EN label."""
+    for raw in candidates:
+        if not raw:
+            continue
+        s = str(raw).strip()
+        if s in WEAPON_TYPE_MAP:
+            return WEAPON_TYPE_MAP[s]
+        sl = s.lower()
+        if sl in LOCALIZED_WEAPON_TYPE_MAP:
+            return LOCALIZED_WEAPON_TYPE_MAP[sl]
+    return "Sword"
+
+
+def smart_trim(text: str, max_len: int) -> str:
+    """Trim text cleanly at sentence or word boundary without ever cutting mid-word."""
+    s = (text or "").strip()
+    if len(s) <= max_len:
+        return s
+    head = s[:max_len]
+    # Prefer sentence end within the latter 45% of allowed length
+    min_sent = int(max_len * 0.55)
+    best_sent = max(head.rfind(". "), head.rfind("! "), head.rfind("? "), head.rfind(".\n"))
+    if best_sent >= min_sent:
+        return head[: best_sent + 1].strip()
+    # Otherwise break at last whitespace boundary
+    last_space = head.rfind(" ")
+    if last_space > int(max_len * 0.4):
+        return head[:last_space].rstrip(" ,;:-—–") + "…"
+    return head.rstrip(" ,;:-—–") + "…"
 
 PROP_NAMES_RU = {
     "FIGHT_PROP_BASE_HP": "Баз. HP",
@@ -614,6 +665,8 @@ def build_character_record(
         "icon": icon,
         "iconUrl": f"{YATTA_BASE}/assets/UI/{icon}.png" if icon else "",
         "beta": bool(summary.get("beta")),
+        "hasBetaBuffs": False,
+        "betaVersion": None,
         "isStandard": char_id in set(config.get("standard5StarIds") or []),
         "isTemperThyself": char_id in set(config.get("temperThyselfIds") or []),
         "isTraveler": char_id.startswith("10000005-") or char_id.startswith("10000007-"),
@@ -624,7 +677,364 @@ def build_character_record(
         "talents": talents_out,
         "constellations": cons_out,
         "dictionary": dict_out,
+        "betaTalents": [],
+        "betaConstellations": [],
+        "betaDictionary": [],
     }
+
+
+def parse_lunaris_kit(
+    char_id: str,
+    detail: dict[str, Any],
+    overrides: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Parse complete verbatim kit (skills, passives, constellations, hyperlinks) from Lunaris char JSON."""
+    talents_out: list[dict[str, Any]] = []
+    talents_by_name: dict[str, int] = {}
+
+    skills = detail.get("skills") or {}
+    if isinstance(skills, dict):
+        combat_spec = [
+            ("normalattack", "normal", 1),
+            ("elementalskill", "skill", 2),
+            ("elementalburst", "burst", 9),
+        ]
+        for key, slot, t_idx in combat_spec:
+            sk = skills.get(key)
+            if not isinstance(sk, dict):
+                continue
+            name = clean_game_text(sk.get("name"))
+            desc = clean_game_text(sk.get("description") or sk.get("desc"))
+            if name:
+                talents_by_name[name.lower()] = t_idx
+            mults = sk.get("multipliers") or {}
+            scalings10: list[dict[str, str]] = []
+            scalings13: list[dict[str, str]] = []
+            if isinstance(mults, dict):
+                for mlabel, vals in mults.items():
+                    lbl = clean_game_text(mlabel)
+                    if not lbl or not isinstance(vals, list) or not vals:
+                        continue
+                    v10 = clean_game_text(vals[9] if len(vals) >= 10 else vals[-1])
+                    v13 = clean_game_text(vals[12] if len(vals) >= 13 else vals[-1])
+                    scalings10.append({"label": lbl, "value": v10})
+                    scalings13.append({"label": lbl, "value": v13})
+            talents_out.append(
+                {
+                    "slot": slot,
+                    "talentIndex": t_idx,
+                    "name": name,
+                    "description": desc,
+                    "icon": str(sk.get("icon") or ""),
+                    "scalings10": scalings10,
+                    "scalings13": scalings13,
+                    "isBetaNew": False,
+                }
+            )
+        # Alternate sprint if present
+        alt_sprint = skills.get("sprint") or skills.get("alternatesprint")
+        if isinstance(alt_sprint, dict) and alt_sprint.get("name"):
+            talents_out.append(
+                {
+                    "slot": "sprint",
+                    "talentIndex": 0,
+                    "name": clean_game_text(alt_sprint.get("name")),
+                    "description": clean_game_text(alt_sprint.get("description") or alt_sprint.get("desc")),
+                    "icon": str(alt_sprint.get("icon") or ""),
+                    "scalings10": [],
+                    "scalings13": [],
+                    "isBetaNew": False,
+                }
+            )
+
+    passives = detail.get("passives") or {}
+    if isinstance(passives, dict):
+        def _pk_sort(k: str) -> tuple[int, str]:
+            m = re.search(r"(\d+)", k)
+            return (int(m.group(1)) if m else 99, k)
+
+        for pk in sorted(passives.keys(), key=_pk_sort):
+            p = passives[pk]
+            if not isinstance(p, dict):
+                continue
+            pname = clean_game_text(p.get("name"))
+            pdesc = clean_game_text(p.get("description") or p.get("desc"))
+            if not pname and not pdesc:
+                continue
+            talents_out.append(
+                {
+                    "slot": "passive",
+                    "talentIndex": 0,
+                    "name": pname,
+                    "description": pdesc,
+                    "icon": str(p.get("icon") or ""),
+                    "scalings10": [],
+                    "scalings13": [],
+                    "isBetaNew": False,
+                }
+            )
+
+    cons_out: list[dict[str, Any]] = []
+    cons = detail.get("constellations") or {}
+    if isinstance(cons, dict):
+        for pos in range(1, 7):
+            c = cons.get(f"const{pos}") or cons.get(str(pos))
+            if not isinstance(c, dict):
+                continue
+            extra_idx = detect_constellation_extra_talent(char_id, pos, c, talents_by_name, overrides)
+            cons_out.append(
+                {
+                    "index": pos,
+                    "name": clean_game_text(c.get("name")),
+                    "description": clean_game_text(c.get("description") or c.get("desc")),
+                    "icon": str(c.get("icon") or ""),
+                    "extraTalentIndex": extra_idx,
+                    "isBetaNew": False,
+                }
+            )
+
+    dict_out: list[dict[str, Any]] = []
+    seen_h: set[str] = set()
+    for hl in detail.get("hyperlinks") or []:
+        if not isinstance(hl, dict):
+            continue
+        hid = str(hl.get("id") or "")
+        hname = clean_game_text(hl.get("name"))
+        hdesc = clean_game_text(hl.get("description"))
+        if not hname or not hdesc:
+            continue
+        dedup_k = hid or hname.lower()
+        if dedup_k in seen_h:
+            continue
+        seen_h.add(dedup_k)
+        dict_out.append(
+            {
+                "id": hid or dedup_k,
+                "name": hname,
+                "description": hdesc,
+                "scope": "both",
+                "isBetaNew": False,
+            }
+        )
+
+    return talents_out, cons_out, dict_out
+
+
+def build_lunaris_costs(detail: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Expand Lunaris total ascension & leveling material pools into standard 6-stage ascension & Lv2..10 talent tables."""
+    asc_costs: list[dict[str, Any]] = []
+    asc = detail.get("ascension") or {}
+    if isinstance(asc, dict):
+        spec_ids = sorted((asc.get("speciality") or {}).keys(), key=lambda x: int(x) if str(x).isdigit() else 0)
+        gem_ids = sorted((asc.get("elemental") or {}).keys(), key=lambda x: int(x) if str(x).isdigit() else 0)
+        mon_ids = sorted((asc.get("worldmonster") or {}).keys(), key=lambda x: int(x) if str(x).isdigit() else 0)
+        boss_ids = sorted((asc.get("elitemonster") or {}).keys(), key=lambda x: int(x) if str(x).isdigit() else 0)
+        if spec_ids and len(gem_ids) >= 4 and len(mon_ids) >= 3:
+            spec_id = spec_ids[0]
+            boss_id = boss_ids[0] if boss_ids else None
+            stage_specs = [
+                (1, 40, 20000, gem_ids[0], 1, None, 0, spec_id, 3, mon_ids[0], 3),
+                (2, 50, 40000, gem_ids[1], 3, boss_id, 2, spec_id, 10, mon_ids[0], 15),
+                (3, 60, 60000, gem_ids[1], 6, boss_id, 4, spec_id, 20, mon_ids[1], 12),
+                (4, 70, 80000, gem_ids[2], 3, boss_id, 8, spec_id, 30, mon_ids[1], 18),
+                (5, 80, 100000, gem_ids[2], 6, boss_id, 12, spec_id, 45, mon_ids[2], 12),
+                (6, 90, 120000, gem_ids[3], 6, boss_id, 20, spec_id, 60, mon_ids[2], 24),
+            ]
+            for pl, unlock, mora, gid, gc, bid, bc, sid, sc, mid, mc in stage_specs:
+                items: dict[str, int] = {str(gid): gc, str(sid): sc, str(mid): mc}
+                if bid and bc > 0:
+                    items[str(bid)] = bc
+                asc_costs.append({"promoteLevel": pl, "unlockMaxLevel": unlock, "mora": mora, "items": items})
+
+    talent_costs: list[dict[str, Any]] = []
+    lvl = (detail.get("skills") or {}).get("leveling") or {}
+    if isinstance(lvl, dict):
+        book_ids = sorted((lvl.get("books") or {}).keys(), key=lambda x: int(x) if str(x).isdigit() else 0)
+        mon_ids = sorted((lvl.get("worldmonster") or {}).keys(), key=lambda x: int(x) if str(x).isdigit() else 0)
+        wk_ids = sorted((lvl.get("weekly") or {}).keys(), key=lambda x: int(x) if str(x).isdigit() else 0)
+        crown_ids = sorted((lvl.get("crown") or {}).keys(), key=lambda x: int(x) if str(x).isdigit() else 0)
+        if len(book_ids) >= 3 and len(mon_ids) >= 3:
+            wk_id = wk_ids[0] if wk_ids else None
+            crown_id = crown_ids[0] if crown_ids else "104319"
+            lvl_specs = [
+                (2, 12500, book_ids[0], 3, mon_ids[0], 6, 0, False),
+                (3, 17500, book_ids[1], 2, mon_ids[1], 3, 0, False),
+                (4, 25000, book_ids[1], 4, mon_ids[1], 4, 0, False),
+                (5, 30000, book_ids[1], 6, mon_ids[1], 6, 0, False),
+                (6, 37500, book_ids[1], 9, mon_ids[1], 9, 0, False),
+                (7, 120000, book_ids[2], 4, mon_ids[2], 4, 1, False),
+                (8, 260000, book_ids[2], 6, mon_ids[2], 6, 1, False),
+                (9, 450000, book_ids[2], 12, mon_ids[2], 9, 2, False),
+                (10, 700000, book_ids[2], 16, mon_ids[2], 12, 2, True),
+            ]
+            for lv, mora, bk, bc, mi, mc, wc, has_crown in lvl_specs:
+                items = {str(bk): bc, str(mi): mc}
+                if wk_id and wc > 0:
+                    items[str(wk_id)] = wc
+                if has_crown and crown_id:
+                    items[str(crown_id)] = 1
+                talent_costs.append({"level": lv, "mora": mora, "items": items})
+
+    return asc_costs, talent_costs
+
+
+def is_meaningful_beta_change(old_text: str, new_text: str, old_scalings: list[dict[str, str]] | None = None, new_scalings: list[dict[str, str]] | None = None) -> bool:
+    """
+    True iff a live -> beta entry represents a real gameplay buff/mechanic change,
+    filtering out minor wording tweaks (like punctuation/typo edits).
+    """
+    if old_scalings is not None and new_scalings is not None:
+        old_vals = [r.get("value", "") for r in old_scalings]
+        new_vals = [r.get("value", "") for r in new_scalings]
+        if old_vals != new_vals:
+            return True
+    norm_old = re.sub(r"\s+", " ", (old_text or "").strip())
+    norm_new = re.sub(r"\s+", " ", (new_text or "").strip())
+    if norm_old == norm_new:
+        return False
+    if not norm_old and norm_new:
+        return True
+    nums_old = re.findall(r"\d+(?:\.\d+)?%?", norm_old)
+    nums_new = re.findall(r"\d+(?:\.\d+)?%?", norm_new)
+    if nums_old != nums_new:
+        return True
+    if abs(len(norm_new) - len(norm_old)) >= 25:
+        return True
+    ratio = difflib.SequenceMatcher(None, norm_old, norm_new).ratio()
+    return ratio < 0.93
+
+
+def find_lunaris_live_version(versions: list[str], beta_ver: str) -> str | None:
+    """Select the latest live '.0' version immediately preceding beta_ver."""
+    for v in versions:
+        if v == beta_ver:
+            continue
+        if v.endswith(".0"):
+            return v
+    return None
+
+
+def compute_beta_buff_overlay(
+    base_char: dict[str, Any],
+    live_detail: dict[str, Any],
+    beta_detail: dict[str, Any],
+    overrides: dict[str, Any],
+    beta_version: str,
+) -> bool:
+    """
+    Compare Lunaris live vs beta JSON for an existing character.
+    If real gameplay changes exist, populate betaTalents / betaConstellations / betaDictionary
+    (preserving Yatta base text for unchanged items and marking ONLY changed/new items with isBetaNew=True).
+    Returns True if meaningful beta buffs were attached.
+    """
+    cid = base_char["id"]
+    live_t, live_c, live_d = parse_lunaris_kit(cid, live_detail, overrides)
+    beta_t, beta_c, beta_d = parse_lunaris_kit(cid, beta_detail, overrides)
+
+    any_change = False
+
+    # 1. Talents (match combat by talentIndex, passives by index position or name)
+    live_combat = {t["talentIndex"]: t for t in live_t if t["talentIndex"] in (1, 2, 9)}
+    beta_combat = {t["talentIndex"]: t for t in beta_t if t["talentIndex"] in (1, 2, 9)}
+    live_passives = [t for t in live_t if t["slot"] == "passive"]
+    beta_passives = [t for t in beta_t if t["slot"] == "passive"]
+
+    changed_combat_idxs: set[int] = set()
+    for idx in (1, 2, 9):
+        lt = live_combat.get(idx)
+        bt = beta_combat.get(idx)
+        if bt and (not lt or is_meaningful_beta_change(lt["description"], bt["description"], lt["scalings10"], bt["scalings10"])):
+            changed_combat_idxs.add(idx)
+            any_change = True
+
+    changed_passive_pos: set[int] = set()
+    for pos, bp in enumerate(beta_passives):
+        lp = live_passives[pos] if pos < len(live_passives) else None
+        if lp is None or is_meaningful_beta_change(lp["description"], bp["description"]):
+            changed_passive_pos.add(pos)
+            any_change = True
+
+    # 2. Constellations C1..C6
+    live_c_map = {c["index"]: c for c in live_c}
+    beta_c_map = {c["index"]: c for c in beta_c}
+    changed_c_idxs: set[int] = set()
+    for idx in range(1, 7):
+        lc = live_c_map.get(idx)
+        bc = beta_c_map.get(idx)
+        if bc and (not lc or is_meaningful_beta_change(lc["description"], bc["description"])):
+            changed_c_idxs.add(idx)
+            any_change = True
+
+    # 3. Hyperlinks / Dictionary terms
+    live_d_by_id = {d["id"]: d for d in live_d}
+    live_d_by_name = {d["name"].lower(): d for d in live_d}
+    new_or_changed_dict: list[dict[str, Any]] = []
+    for bd in beta_d:
+        ld = live_d_by_id.get(bd["id"]) or live_d_by_name.get(bd["name"].lower())
+        if ld is None or is_meaningful_beta_change(ld["description"], bd["description"]):
+            new_or_changed_dict.append({**bd, "isBetaNew": True})
+            any_change = True
+
+    if not any_change:
+        return False
+
+    # Construct merged betaTalents keeping Yatta base text for unchanged entries
+    merged_talents: list[dict[str, Any]] = []
+    base_passives = [t for t in base_char["talents"] if t["slot"] == "passive"]
+    for t in base_char["talents"]:
+        if t["talentIndex"] in changed_combat_idxs and t["talentIndex"] in beta_combat:
+            bt = dict(beta_combat[t["talentIndex"]])
+            bt["isBetaNew"] = True
+            if not bt["icon"]:
+                bt["icon"] = t.get("icon", "")
+            merged_talents.append(bt)
+        elif t["slot"] != "passive":
+            merged_talents.append({**t, "isBetaNew": False})
+
+    # Re-append passives in order (keeping unchanged Yatta base passive, updating/appending beta passives)
+    for pos, bp in enumerate(beta_passives):
+        if pos in changed_passive_pos:
+            entry = dict(bp)
+            entry["isBetaNew"] = True
+            if pos < len(base_passives) and not entry["icon"]:
+                entry["icon"] = base_passives[pos].get("icon", "")
+            merged_talents.append(entry)
+        elif pos < len(base_passives):
+            merged_talents.append({**base_passives[pos], "isBetaNew": False})
+        else:
+            merged_talents.append({**bp, "isBetaNew": False})
+
+    # Construct merged betaConstellations
+    merged_cons: list[dict[str, Any]] = []
+    for c in base_char["constellations"]:
+        idx = c["index"]
+        if idx in changed_c_idxs and idx in beta_c_map:
+            bc = dict(beta_c_map[idx])
+            bc["isBetaNew"] = True
+            if bc.get("extraTalentIndex") is None:
+                bc["extraTalentIndex"] = c.get("extraTalentIndex")
+            if not bc["icon"]:
+                bc["icon"] = c.get("icon", "")
+            merged_cons.append(bc)
+        else:
+            merged_cons.append({**c, "isBetaNew": False})
+
+    # Construct merged betaDictionary
+    merged_dict = [{**d, "isBetaNew": False} for d in base_char["dictionary"]]
+    existing_d_names = {d["name"].lower() for d in merged_dict}
+    for nd in new_or_changed_dict:
+        if nd["name"].lower() in existing_d_names:
+            merged_dict = [nd if d["name"].lower() == nd["name"].lower() else d for d in merged_dict]
+        else:
+            merged_dict.append(nd)
+            existing_d_names.add(nd["name"].lower())
+
+    base_char["hasBetaBuffs"] = True
+    base_char["betaVersion"] = beta_version
+    base_char["betaTalents"] = merged_talents
+    base_char["betaConstellations"] = merged_cons
+    base_char["betaDictionary"] = merged_dict
+    return True
 
 
 def build_lunaris_beta_character(
@@ -632,15 +1042,23 @@ def build_lunaris_beta_character(
     cl_item: dict[str, Any],
     detail: dict[str, Any],
     lang: str,
+    config: dict[str, Any],
+    beta_version: str,
 ) -> dict[str, Any]:
     info = detail.get("info") or {}
     en_name = str(cl_item.get("enName") or info.get("name") or char_id)
     name = clean_game_text(info.get("name") or (cl_item.get("ruName") if lang == "ru" else en_name))
     rarity = 5 if str(cl_item.get("qualityType") or info.get("rarity") or "").endswith("ORANGE") else 4
     element = ELEMENT_MAP.get(str(cl_item.get("element") or info.get("element") or "None"), "None")
-    weapon_type = WEAPON_TYPE_MAP.get(str(cl_item.get("weaponType") or info.get("weapon") or ""), "Sword")
+    weapon_type = resolve_weapon_type(cl_item.get("weaponType"), info.get("weapon"), info.get("weaponType"))
+
+    icons = detail.get("icons") or {}
+    forward_icon = str(icons.get("forward") or "")
     card_img = str(cl_item.get("CardImg") or "")
-    icon = card_img.replace("UI_Gacha_", "UI_") if card_img else ""
+    icon = forward_icon or (card_img.replace("UI_Gacha_", "UI_") if card_img else "")
+    icon_url = f"{LUNARIS_BASE}/data/assets/avataricon/{forward_icon}.webp" if forward_icon else (
+        f"{YATTA_BASE}/assets/UI/{icon}.png" if icon else ""
+    )
 
     asc = cl_item.get("ascensionStats") or {}
     asc_stat_name = ""
@@ -651,54 +1069,24 @@ def build_lunaris_beta_character(
             asc_stat_val = f"{v}%" if "%" in k else str(v)
             break
 
-    talents_out: list[dict[str, Any]] = []
-    skills = detail.get("skills") or detail.get("talents") or []
-    if isinstance(skills, list):
-        for idx, sk in enumerate(skills):
-            if not isinstance(sk, dict):
-                continue
-            slot = "normal" if idx == 0 else ("skill" if idx == 1 else ("burst" if idx == 2 else "passive"))
-            t_idx = 1 if idx == 0 else (2 if idx == 1 else (9 if idx == 2 else 0))
-            talents_out.append(
-                {
-                    "slot": slot,
-                    "talentIndex": t_idx,
-                    "name": clean_game_text(sk.get("name")),
-                    "description": clean_game_text(sk.get("description") or sk.get("desc")),
-                    "icon": str(sk.get("icon") or ""),
-                    "scalings10": [],
-                    "scalings13": [],
-                }
-            )
-
-    cons_out: list[dict[str, Any]] = []
-    cons = detail.get("constellations") or []
-    if isinstance(cons, list):
-        for pos, c in enumerate(cons[:6], start=1):
-            if not isinstance(c, dict):
-                continue
-            cons_out.append(
-                {
-                    "index": pos,
-                    "name": clean_game_text(c.get("name")),
-                    "description": clean_game_text(c.get("description") or c.get("desc")),
-                    "icon": str(c.get("icon") or ""),
-                    "extraTalentIndex": None,
-                }
-            )
+    overrides = config.get("talentLevelOverrides") or {}
+    talents_out, cons_out, dict_out = parse_lunaris_kit(char_id, detail, overrides)
+    asc_costs, talent_costs = build_lunaris_costs(detail)
 
     return {
         "id": char_id,
         "goodKey": to_good_key(en_name, char_id),
         "name": name,
-        "title": "Beta" if lang == "en" else "Бета",
+        "title": clean_game_text(info.get("title")) or ("Beta" if lang == "en" else "Бета"),
         "rarity": rarity,
         "element": element,
         "weaponType": weapon_type,
-        "region": "",
+        "region": clean_game_text(info.get("region") or info.get("native") or ""),
         "icon": icon,
-        "iconUrl": f"{YATTA_BASE}/assets/UI/{icon}.png" if icon else "",
+        "iconUrl": icon_url,
         "beta": True,
+        "hasBetaBuffs": False,
+        "betaVersion": beta_version,
         "isStandard": False,
         "isTemperThyself": False,
         "isTraveler": False,
@@ -710,11 +1098,14 @@ def build_lunaris_beta_character(
             "ascensionStatName": asc_stat_name,
             "ascensionStatValue": asc_stat_val,
         },
-        "ascensionCosts": [],
-        "talentCosts": [],
+        "ascensionCosts": asc_costs,
+        "talentCosts": talent_costs,
         "talents": talents_out,
         "constellations": cons_out,
-        "dictionary": [],
+        "dictionary": dict_out,
+        "betaTalents": [],
+        "betaConstellations": [],
+        "betaDictionary": [],
     }
 
 
@@ -729,7 +1120,8 @@ def build_weapon_record(
 ) -> dict[str, Any]:
     en_name = str(en_summary.get("name") or summary.get("name") or w_id)
     rarity = int(detail.get("rank") or summary.get("rank") or 3)
-    w_type = WEAPON_TYPE_MAP.get(str(detail.get("type") or summary.get("type") or ""), "Sword")
+    # Summary holds canonical WEAPON_BOW / WEAPON_SWORD_ONE_HAND; detail holds localized RU/EN string!
+    w_type = resolve_weapon_type(summary.get("type"), en_summary.get("type"), detail.get("type"))
     icon = str(detail.get("icon") or summary.get("icon") or "")
     base_atk, sub_name, sub_val = compute_weapon_stats90(detail, weapon_curve, lang)
 
@@ -787,12 +1179,169 @@ def build_weapon_record(
     }
 
 
-def parse_kqm_guide(char_id: str, slug: str, url: str) -> dict[str, Any]:
+KQM_GLOSSARY_LINE_RE = re.compile(
+    r"^(?:[A-Za-z0-9()/\[\]+ ~,]{1,18})\s*=\s*(?:Normal|Charged|Plung|Tap|Hold|Elemental|Burst|Skill|Dash|Jump|Cancel|Aimed|Swap|Attack|Combo|Optional|Repeat)",
+    re.IGNORECASE,
+)
+
+KQM_ARTIFACT_ABBREVS: dict[str, str] = {
+    "vv": "Viridescent Venerer",
+    "eosf": "Emblem of Severed Fate",
+    "gd": "Gilded Dreams",
+    "dw": "Deepwood Memories",
+    "dm": "Deepwood Memories",
+    "gt": "Golden Troupe",
+    "mh": "Marechaussee Hunter",
+    "cw": "Crimson Witch of Flames",
+    "cwof": "Crimson Witch of Flames",
+    "tf": "Thundering Fury",
+    "no": "Noblesse Oblige",
+    "totm": "Tenacity of the Millelith",
+    "tom": "Tenacity of the Millelith",
+    "bs": "Blizzard Strayer",
+    "hod": "Heart of Depth",
+    "fopl": "Flower of Paradise Lost",
+    "scroll": "Scroll of the Hero of Cinder City",
+    "cinder city": "Scroll of the Hero of Cinder City",
+    "oc": "Obsidian Codex",
+    "obsidian": "Obsidian Codex",
+    "dds": "Disenchantment in Deep Shadow",
+    "disenchantment in deep shadows": "Disenchantment in Deep Shadow",
+    "ohc": "Ocean-Hued Clam",
+    "sodp": "Song of Days Past",
+    "nd": "Nymph's Dream",
+    "fohw": "Fragment of Harmonic Whimsy",
+    "whimsy": "Fragment of Harmonic Whimsy",
+    "ur": "Unfinished Reverie",
+    "ap": "Archaic Petra",
+    "wt": "Wanderer's Troupe",
+    "gf": "Gladiator's Finale",
+    "glad": "Gladiator's Finale",
+    "sr": "Shimenawa's Reminiscence",
+    "shim": "Shimenawa's Reminiscence",
+    "lw": "Lavawalker",
+    "ts": "Thundersoother",
+    "mb": "Maiden Beloved",
+    "hood": "Husk of Opulent Dreams",
+    "husk": "Husk of Opulent Dreams",
+    "vh": "Vermillion Hereafter",
+    "dpc": "Desert Pavilion Chronicle",
+    "vg": "Vourukasha's Glow",
+    "nw": "Nighttime Whispers in the Echoing Woods",
+    "instructor": "Instructor",
+    "exile": "The Exile",
+}
+
+
+def _norm_match(s: str) -> str:
+    s = (s or "").replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
+    s = re.sub(r"[^a-z0-9']+", " ", s.lower()).strip()
+    return s
+
+
+def _is_glossary_line(line: str) -> bool:
+    s = line.strip()
+    if not s:
+        return True
+    if KQM_GLOSSARY_LINE_RE.match(s):
+        return True
+    if re.match(r"^[A-Z0-9()/\[\]+ ]{1,8}\s*=\s*.{2,45}$", s):
+        return True
+    return False
+
+
+def build_kqm_matchers(
+    weapons_en: list[dict[str, Any]],
+    artifacts_out: list[dict[str, Any]],
+) -> tuple[dict[str, list[tuple[str, str]]], list[tuple[str, str]], dict[str, str]]:
+    """Build fast longest-name-first lookup tables for KQM -> dataset weapon & artifact ID matching."""
+    weapons_by_type: dict[str, list[tuple[str, str]]] = {}
+    for w in weapons_en:
+        if int(w.get("rarity") or 0) < 3:
+            continue
+        wtype = str(w.get("weaponType") or "Sword")
+        norm = _norm_match(str(w.get("name") or ""))
+        if len(norm) >= 4:
+            weapons_by_type.setdefault(wtype, []).append((norm, str(w["id"])))
+    for wtype in weapons_by_type:
+        weapons_by_type[wtype].sort(key=lambda x: len(x[0]), reverse=True)
+
+    art_entries: list[tuple[str, str]] = []
+    art_by_norm: dict[str, str] = {}
+    for a in artifacts_out:
+        norm = _norm_match(str(a.get("nameEn") or ""))
+        if len(norm) >= 4:
+            art_entries.append((norm, str(a["id"])))
+            art_by_norm[norm] = str(a["id"])
+    art_entries.sort(key=lambda x: len(x[0]), reverse=True)
+
+    abbrev_to_id: dict[str, str] = {}
+    for abbr, full_en in KQM_ARTIFACT_ABBREVS.items():
+        aid = art_by_norm.get(_norm_match(full_en))
+        if aid:
+            abbrev_to_id[abbr] = aid
+
+    return weapons_by_type, art_entries, abbrev_to_id
+
+
+def match_weapon_ids(text: str, char_weapon_type: str, weapons_by_type: dict[str, list[tuple[str, str]]]) -> list[str]:
+    norm = f" {_norm_match(text)} "
+    found: list[str] = []
+    candidates = weapons_by_type.get(char_weapon_type) or []
+    # Check common abbreviations first
+    abbr_aliases = {
+        "Sword": {"pjc": "primordial jade cutter", "hod": "harbinger of dawn", "mistsplitter": "mistsplitter reforged", "festering": "festering desire"},
+        "Claymore": {"wgs": "wolf's gravestone", "ss": "serpent spine", "redhorn": "redhorn stonethresher"},
+        "Polearm": {"pjws": "primordial jade winged spear", "homa": "staff of homa", "dbane": "dragon's bane", "fav lance": "favonius lance"},
+        "Catalyst": {"ttds": "thrilling tales of dragon slayers", "widsith": "the widsith", "pamber": "prototype amber", "proto amber": "prototype amber"},
+        "Bow": {"aqua": "aqua simulacra", "polar star": "polar star", "stringless": "the stringless", "fav warbow": "favonius warbow"},
+    }
+    by_norm = {n: wid for n, wid in candidates}
+    for n, wid in candidates:
+        if f" {n} " in norm and wid not in found:
+            found.append(wid)
+    for abbr, full_n in (abbr_aliases.get(char_weapon_type) or {}).items():
+        if re.search(rf"\b{re.escape(abbr)}\b", norm):
+            wid = by_norm.get(_norm_match(full_n))
+            if wid and wid not in found:
+                found.append(wid)
+    return found
+
+
+def match_artifact_ids(text: str, art_entries: list[tuple[str, str]], abbrev_to_id: dict[str, str]) -> list[str]:
+    norm = f" {_norm_match(text)} "
+    found: list[str] = []
+    for n, aid in art_entries:
+        if f" {n} " in norm and aid not in found:
+            found.append(aid)
+    for abbr, aid in abbrev_to_id.items():
+        if re.search(rf"\b{re.escape(abbr)}\b", norm) and aid not in found:
+            found.append(aid)
+    return found
+
+
+def _clean_kqm_text(s: str) -> str:
+    txt = re.sub(r"\s+", " ", (s or "").replace("\u00a0", " ")).strip()
+    txt = re.sub(r"\s+([,.;:!?])", r"\1", txt)
+    return txt
+
+
+def parse_kqm_guide(
+    char_id: str,
+    slug: str,
+    url: str,
+    char_weapon_type: str = "",
+    weapons_by_type: dict[str, list[tuple[str, str]]] | None = None,
+    art_entries: list[tuple[str, str]] | None = None,
+    abbrev_to_id: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """
-    Parse one KeqingMains Quick Guide with 3-tier per-guide fallback:
-      Tier 1: structured sections (pros/cons, talents, ER, artifacts, weapons, teams, combos)
-      Tier 2: cleaned rawSections
-      Tier 3: clean link-only card fallback (never crashes sync_data.py!)
+    Parse one KeqingMains Quick Guide cleanly:
+      - Strips combo glossary / talent-description accordions so notation never leaks into Teams
+      - Captures h1..h4, tabbed Constellations, tables, <figcaption> Example Teams, <p class="rot"> rotations
+      - Word-safe trimming only (never cuts mid-word!)
+      - Extracts structured recommendedWeaponIds & recommendedArtifactSetIds matched against dataset
+      - 3-tier per-guide fallback (never crashes sync_data.py)
     """
     base_fallback = {
         "characterId": char_id,
@@ -811,6 +1360,18 @@ def parse_kqm_guide(char_id: str, slug: str, url: str) -> dict[str, Any]:
         "weapons": [],
         "teams": [],
         "combos": "",
+        "playstyles": [],
+        "constellationsList": [],
+        "combosList": [],
+        "erItems": [],
+        "mainStatsSlots": {},
+        "substatsPriority": "",
+        "artifactSetItems": [],
+        "weaponItems": [],
+        "teamItems": [],
+        "recommendedWeaponIds": [],
+        "recommendedArtifactSetIds": [],
+        "extraSections": [],
         "rawSections": [],
     }
     try:
@@ -822,8 +1383,12 @@ def parse_kqm_guide(char_id: str, slug: str, url: str) -> dict[str, Any]:
         if not article:
             return base_fallback
 
-        h1 = article.select_one("h1")
-        title = h1.get_text(" ", strip=True) if h1 else base_fallback["title"]
+        # Grab version & title before decomposing noise
+        h1_first = article.select_one("h1")
+        title = _clean_kqm_text(h1_first.get_text(" ", strip=True)) if h1_first else base_fallback["title"]
+        top_text = _clean_kqm_text(article.get_text(" ", strip=True))[:1000]
+        ver_match = re.search(r"(?:Updated for|Version)\s+([0-9]+\.[0-9]+|Luna\s+[IVX]+)", top_text, re.IGNORECASE)
+        updated_ver = ver_match.group(1) if ver_match else None
 
         # Infographic image if present
         info_url = None
@@ -835,87 +1400,422 @@ def parse_kqm_guide(char_id: str, slug: str, url: str) -> dict[str, Any]:
                     info_url = src
                     break
 
-        # Collect sections by headings
-        sections: list[tuple[str, str, list[str]]] = []
-        current_h = "Overview"
-        current_texts: list[str] = []
-        current_bullets: list[str] = []
+        # Decompose noise blocks: scripts, styles, TOC, glossary & verbatim talent/constellation description accordions
+        for bad in article.select("script, style, nav, .ez-toc-container, .kqm-toc, .wp-block-ub-table-of-contents"):
+            bad.decompose()
 
-        for elem in article.find_all(["h1", "h2", "h3", "p", "li", "tr"]):
-            if elem.name in ("h1", "h2", "h3"):
-                if current_texts or current_bullets:
-                    sections.append((current_h, "\n".join(current_texts).strip(), current_bullets[:]))
-                current_h = elem.get_text(" ", strip=True)
-                current_texts = []
-                current_bullets = []
-            elif elem.name == "tr":
-                cells = [c.get_text(" ", strip=True) for c in elem.find_all(["th", "td"]) if c.get_text(" ", strip=True)]
-                if cells:
-                    row_txt = " — ".join(cells)
-                    if len(row_txt) > 3:
-                        current_bullets.append(row_txt[:340])
-            elif elem.name == "p":
-                if elem.find_parent("tr") is not None:
-                    continue
-                txt = elem.get_text(" ", strip=True)
-                if txt and len(txt) > 2:
-                    current_texts.append(txt)
-            elif elem.name == "li":
-                if elem.find_parent("tr") is not None:
-                    continue
-                txt = elem.get_text(" ", strip=True)
-                if txt and len(txt) > 2:
-                    current_bullets.append(txt)
+        for tog in list(article.select(".wp-block-ub-content-toggle, .wp-block-ub-content-toggle-accordion")):
+            title_el = tog.select_one(".wp-block-ub-content-toggle-accordion-title-wrap, .wp-block-ub-content-toggle-accordion-title")
+            t_low = _clean_kqm_text(title_el.get_text(" ", strip=True)).lower() if title_el else ""
+            body_txt = tog.get_text("\n", strip=True)
+            glossary_hits = sum(1 for ln in body_txt.splitlines() if _is_glossary_line(ln))
+            if (
+                any(k in t_low for k in ("glossary", "notation", "legend", "abbreviation", "talent description", "constellation description", "ascension", "changelog", "credits"))
+                or glossary_hits >= 2
+            ):
+                tog.decompose()
 
-        if current_texts or current_bullets:
-            sections.append((current_h, "\n".join(current_texts).strip(), current_bullets[:]))
+        # Extract tabbed Constellations block cleanly BEFORE linear traversal
+        constellations_list: list[dict[str, Any]] = []
+        for tab_block in list(article.select(".wp-block-ub-tabbed-content")):
+            tab_titles = [_clean_kqm_text(t.get_text(" ", strip=True)) for t in tab_block.select(".wp-block-ub-tabbed-content-tab-title-wrap")]
+            tab_contents = tab_block.select(".wp-block-ub-tabbed-content-tab-content-wrap")
+            is_cons = any("constellation" in tt.lower() or re.match(r"^c[1-6]\b", tt.lower()) for tt in tab_titles)
+            if is_cons and tab_titles and tab_contents:
+                for tt, tc in zip(tab_titles, tab_contents):
+                    # Drop any remaining nested toggles inside tab content
+                    for nt in tc.select(".wp-block-ub-content-toggle"):
+                        nt.decompose()
+                    paras = [_clean_kqm_text(p.get_text(" ", strip=True)) for p in tc.find_all(["p", "li"]) if _clean_kqm_text(p.get_text(" ", strip=True))]
+                    body = "\n".join(dict.fromkeys(paras))
+                    if body:
+                        constellations_list.append({
+                            "title": re.sub(r"\s+", " ", tt),
+                            "details": smart_trim(body, 900),
+                            "tag": "",
+                            "rotation": "",
+                            "matchedId": None,
+                        })
+                tab_block.decompose()
+            else:
+                # Talent Overview tabbed block — also strip so verbatim descriptions don't flood prose
+                prev_h = tab_block.find_previous(["h1", "h2", "h3"])
+                if prev_h and "talent overview" in prev_h.get_text(" ", strip=True).lower():
+                    tab_block.decompose()
 
+        # Linear structured walk over headings, tables, figures, rotations, paragraphs, and lists
         pros: list[str] = []
         cons: list[str] = []
-        talent_prio = ""
-        er_req = ""
-        art_stats = ""
-        art_sets: list[str] = []
-        weapons: list[str] = []
-        teams: list[str] = []
-        combos = ""
+        playstyles: list[dict[str, Any]] = []
+        talent_prio_parts: list[str] = []
+        combos_list: list[dict[str, Any]] = []
+        er_items: list[dict[str, Any]] = []
+        er_notes: list[str] = []
+        main_stats_slots: dict[str, str] = {}
+        substats_parts: list[str] = []
+        artifact_set_items: list[dict[str, Any]] = []
+        weapon_items: list[dict[str, Any]] = []
+        team_items: list[dict[str, Any]] = []
+        extra_sections: list[dict[str, str]] = []
         raw_sections: list[dict[str, str]] = []
 
-        for heading, para, bullets in sections:
-            hl = heading.lower()
-            combined = para
-            if bullets:
-                b_txt = "\n".join(f"- {b}" for b in bullets[:12])
-                combined = f"{para}\n{b_txt}".strip() if para else b_txt
-            if not combined:
+        rec_weapon_ids: list[str] = []
+        rec_artifact_ids: list[str] = []
+
+        cur_h1 = ""
+        cur_h2 = ""
+        cur_h3 = ""
+        cur_h4 = ""
+        cur_playstyle: dict[str, Any] | None = None
+        last_team_item: dict[str, Any] | None = None
+        extra_buffers: dict[str, list[str]] = {}
+        extra_order: list[str] = []
+        raw_buffers: dict[str, list[str]] = {}
+        raw_order: list[str] = []
+
+        def _active_heading() -> str:
+            return cur_h4 or cur_h3 or cur_h2 or cur_h1 or "Overview"
+
+        def _append_extra(h: str, text: str) -> None:
+            if not text or _is_glossary_line(text):
+                return
+            if h not in extra_buffers:
+                extra_buffers[h] = []
+                extra_order.append(h)
+            if text not in extra_buffers[h]:
+                extra_buffers[h].append(text)
+
+        def _append_raw(h: str, text: str) -> None:
+            if not text or _is_glossary_line(text):
+                return
+            if h not in raw_buffers:
+                raw_buffers[h] = []
+                raw_order.append(h)
+            if text not in raw_buffers[h]:
+                raw_buffers[h].append(text)
+
+        def _section_mode() -> str:
+            h1l, h2l, h3l, h4l = cur_h1.lower(), cur_h2.lower(), cur_h3.lower(), cur_h4.lower()
+            if h1l in ("infographic", "credits", "table of contents") or h2l in ("infographic", "credits", "table of contents"):
+                return "skip"
+            if h2l == "pros":
+                return "pros"
+            if h2l == "cons":
+                return "cons"
+            if "playstyle" in h2l:
+                return "playstyles"
+            if "talent priority" in h3l or ("level" in h3l and "talent" in h3l) or "talent priority" in h2l:
+                return "talent_priority"
+            if "c1 vs" in h3l or "constellation vs" in h3l or "signature vs" in h3l or "new content" in h1l or "new content" in h2l:
+                return "extra"
+            if "constellation" in h2l:
+                return "constellations"
+            if any(k in h2l for k in ("combo", "mechanic", "rotation")) or "cancel" in h4l or "cancel" in h3l:
+                return "combos"
+            if "er requirement" in h2l or "energy recharge" in h2l:
+                return "er"
+            if "artifact stats" in h2l or "main stats" in h2l:
+                return "artifact_stats"
+            if "artifact sets" in h2l or "artifact set" in h2l:
+                return "artifact_sets"
+            if "weapon" in h1l or "weapon" in h2l:
+                return "weapons"
+            if "team" in h1l or "team" in h2l or "team" in h3l or "archetype" in h2l:
+                if "limited roster" in h3l or "notable teammate" in h3l or "notable teammate" in h2l:
+                    return "teammates_note"
+                return "teams"
+            if "notable teammate" in h2l or "notable teammate" in h3l:
+                return "teammates_note"
+            if h3l or h4l or h2l:
+                return "extra"
+            return "skip"
+
+        for elem in article.find_all(["h1", "h2", "h3", "h4", "table", "figure", "p", "li"]):
+            if elem.name == "h1":
+                t = _clean_kqm_text(elem.get_text(" ", strip=True))
+                if t == title:
+                    continue
+                cur_h1, cur_h2, cur_h3, cur_h4 = t, "", "", ""
+                cur_playstyle = None
+                last_team_item = None
                 continue
-            if len(raw_sections) < 16 and hl not in ("infographic", "credits", "table of contents"):
-                raw_sections.append({"heading": heading, "content": combined[:1400]})
-            if hl == "pros":
-                pros.extend(bullets[:6] or [para[:300]])
-            elif hl == "cons":
-                cons.extend(bullets[:6] or [para[:300]])
-            elif "talent priority" in hl or ("level" in hl and "talent" in hl):
-                talent_prio = combined[:600]
-            elif "er requirement" in hl or "energy recharge" in hl:
-                er_req = combined[:700]
-            elif "artifact stats" in hl or "main stats" in hl:
-                art_stats = combined[:700]
-            elif "artifact sets" in hl:
-                art_sets.extend(bullets[:8] or [p[:220] for p in para.split("\n")[:6] if p])
-            elif "weapon" in hl and len(weapons) < 10:
-                weapons.extend(bullets[:8] or [p[:220] for p in para.split("\n")[:6] if p])
-            elif ("team" in hl or "archetype" in hl) and len(teams) < 10:
-                teams.extend(bullets[:8] or [p[:220] for p in para.split("\n")[:6] if p])
-            elif "combo" in hl or "rotation" in hl or "mechanic" in hl:
-                if not combos:
-                    combos = combined[:700]
+            if elem.name == "h2":
+                cur_h2 = _clean_kqm_text(elem.get_text(" ", strip=True))
+                cur_h3, cur_h4 = "", ""
+                cur_playstyle = None
+                last_team_item = None
+                continue
+            if elem.name == "h3":
+                cur_h3 = _clean_kqm_text(elem.get_text(" ", strip=True))
+                cur_h4 = ""
+                if _section_mode() == "playstyles" and cur_h3:
+                    cur_playstyle = {"title": cur_h3, "details": "", "tag": "", "rotation": "", "matchedId": None}
+                    playstyles.append(cur_playstyle)
+                last_team_item = None
+                continue
+            if elem.name == "h4":
+                cur_h4 = _clean_kqm_text(elem.get_text(" ", strip=True))
+                if _section_mode() == "playstyles" and cur_h4:
+                    cur_playstyle = {"title": cur_h4, "details": "", "tag": "", "rotation": "", "matchedId": None}
+                    playstyles.append(cur_playstyle)
+                last_team_item = None
+                continue
 
-        has_structured = any([talent_prio, er_req, art_stats, art_sets, weapons, teams])
+            mode = _section_mode()
+            if mode == "skip":
+                continue
+
+            # Skip elements already handled inside table or figure
+            if elem.name in ("p", "li") and (elem.find_parent("table") is not None or elem.find_parent("figure") is not None):
+                continue
+
+            if elem.name == "table":
+                rows = []
+                for tr in elem.find_all("tr"):
+                    cells = [_clean_kqm_text(c.get_text(" ", strip=True)) for c in tr.find_all(["th", "td"])]
+                    cells = [c for c in cells if c]
+                    if cells:
+                        rows.append(cells)
+                if not rows:
+                    continue
+
+                if mode == "artifact_stats":
+                    # Standard 2-row Sands/Goblet/Circlet table
+                    if len(rows) >= 2 and any(k in " ".join(rows[0]).lower() for k in ("sands", "goblet", "circlet")):
+                        for hdr, val in zip(rows[0], rows[1]):
+                            hl = hdr.lower()
+                            if "sand" in hl:
+                                main_stats_slots["Sands"] = val
+                            elif "goblet" in hl:
+                                main_stats_slots["Goblet"] = val
+                            elif "circlet" in hl:
+                                main_stats_slots["Circlet"] = val
+                            else:
+                                main_stats_slots[hdr] = val
+                    else:
+                        for r in rows:
+                            substats_parts.append(" — ".join(r))
+                elif mode == "er":
+                    header = rows[0] if len(rows) >= 2 and any(k in rows[0][0].lower() for k in ("team", "scenario", "condition", "build", "burst")) else None
+                    data_rows = rows[1:] if header else rows
+                    for r in data_rows:
+                        if len(r) >= 2:
+                            if header and len(header) >= len(r):
+                                det = " · ".join(f"{header[i]}: {r[i]}" for i in range(1, len(r)))
+                            else:
+                                det = " · ".join(r[1:])
+                            er_items.append({"title": r[0], "details": smart_trim(det, 320), "tag": "", "rotation": "", "matchedId": None})
+                        else:
+                            er_notes.append(r[0])
+                elif mode == "artifact_sets":
+                    for r in rows:
+                        if r[0].lower() in ("artifact set", "set", "sets"):
+                            continue
+                        t_col = r[0]
+                        d_col = " ".join(r[1:]) if len(r) > 1 else ""
+                        matched = match_artifact_ids(f"{t_col} {d_col}", art_entries or [], abbrev_to_id or {})
+                        for aid in matched:
+                            if aid not in rec_artifact_ids:
+                                rec_artifact_ids.append(aid)
+                        primary_id = match_artifact_ids(t_col, art_entries or [], abbrev_to_id or {})
+                        artifact_set_items.append({
+                            "title": t_col,
+                            "details": smart_trim(d_col, 900),
+                            "tag": "",
+                            "rotation": "",
+                            "matchedId": primary_id[0] if primary_id else None,
+                        })
+                elif mode == "weapons":
+                    for r in rows:
+                        if r[0].lower() in ("weapon", "weapons", "name"):
+                            continue
+                        t_col = r[0]
+                        d_col = " ".join(r[1:]) if len(r) > 1 else ""
+                        matched_title = match_weapon_ids(t_col, char_weapon_type, weapons_by_type or {}) if char_weapon_type else []
+                        matched_all = match_weapon_ids(f"{t_col} {d_col}", char_weapon_type, weapons_by_type or {}) if char_weapon_type else []
+                        for wid in matched_title + matched_all:
+                            if wid not in rec_weapon_ids:
+                                rec_weapon_ids.append(wid)
+                        weapon_items.append({
+                            "title": t_col,
+                            "details": smart_trim(d_col, 900),
+                            "tag": "",
+                            "rotation": "",
+                            "matchedId": matched_title[0] if matched_title else None,
+                        })
+                elif mode == "combos":
+                    tag_lbl = cur_h4 or cur_h3 or ""
+                    for r in rows:
+                        if _is_glossary_line(" — ".join(r)):
+                            continue
+                        if len(r) >= 2:
+                            combos_list.append({
+                                "title": r[0],
+                                "details": smart_trim(" ".join(r[1:]), 700),
+                                "tag": tag_lbl if tag_lbl.lower() != cur_h2.lower() else "",
+                                "rotation": "",
+                                "matchedId": None,
+                            })
+                        else:
+                            combos_list.append({
+                                "title": r[0],
+                                "details": "",
+                                "tag": tag_lbl,
+                                "rotation": "",
+                                "matchedId": None,
+                            })
+                elif mode == "extra":
+                    sec_h = _active_heading()
+                    for r in rows:
+                        line = f"• {r[0]}: {' '.join(r[1:])}" if len(r) >= 2 else f"• {r[0]}"
+                        _append_extra(sec_h, smart_trim(line, 500))
+                elif mode == "teams":
+                    for r in rows:
+                        row_line = " — ".join(r)
+                        if _is_glossary_line(row_line):
+                            continue
+                        if len(r) >= 2 and ("—" in r[0] or "/" in r[0] or " - " in r[0]):
+                            team_items.append({
+                                "title": r[0],
+                                "details": smart_trim(" ".join(r[1:]), 600),
+                                "tag": cur_h2 or cur_h3 or "",
+                                "rotation": "",
+                                "matchedId": None,
+                            })
+                continue
+
+            if elem.name == "figure":
+                cap = elem.select_one("figcaption")
+                if not cap:
+                    continue
+                cap_txt = _clean_kqm_text(cap.get_text(" ", strip=True))
+                if not cap_txt or len(cap_txt) < 4 or _is_glossary_line(cap_txt):
+                    continue
+                if mode == "teams":
+                    tag_lbl = cur_h2 if cur_h2 and cur_h2.lower() not in ("example teams", "teambuilding", "teams") else (cur_h3 if cur_h3 and cur_h3.lower() != "example teams" else "")
+                    item = {
+                        "title": cap_txt,
+                        "details": "",
+                        "tag": tag_lbl,
+                        "rotation": "",
+                        "matchedId": None,
+                    }
+                    team_items.append(item)
+                    last_team_item = item
+                continue
+
+            # Paragraph or list item
+            txt = _clean_kqm_text(elem.get_text(" ", strip=True))
+            if not txt or len(txt) < 3 or _is_glossary_line(txt):
+                continue
+
+            _append_raw(_active_heading(), txt)
+
+            if mode == "pros":
+                if txt not in pros:
+                    pros.append(smart_trim(txt, 360))
+            elif mode == "cons":
+                if txt not in cons:
+                    cons.append(smart_trim(txt, 360))
+            elif mode == "playstyles":
+                if cur_playstyle is not None:
+                    cur_playstyle["details"] = f"{cur_playstyle['details']}\n{txt}".strip() if cur_playstyle["details"] else txt
+                else:
+                    cur_playstyle = {"title": cur_h2 or "Playstyle", "details": txt, "tag": "", "rotation": "", "matchedId": None}
+                    playstyles.append(cur_playstyle)
+            elif mode == "talent_priority":
+                talent_prio_parts.append(txt)
+            elif mode == "constellations":
+                # Fallback if constellations aren't in tabs
+                if not constellations_list and re.match(r"^C[1-6]\b", txt):
+                    constellations_list.append({"title": txt.split(":", 1)[0], "details": smart_trim(txt, 600), "tag": "", "rotation": "", "matchedId": None})
+            elif mode == "combos":
+                if len(combos_list) < 12:
+                    combos_list.append({
+                        "title": cur_h4 or cur_h3 or cur_h2 or "Combo",
+                        "details": smart_trim(txt, 700),
+                        "tag": "",
+                        "rotation": "",
+                        "matchedId": None,
+                    })
+            elif mode == "er":
+                er_notes.append(txt)
+            elif mode == "artifact_stats":
+                substats_parts.append(txt)
+            elif mode == "artifact_sets":
+                if elem.name == "li" and not artifact_set_items:
+                    matched = match_artifact_ids(txt, art_entries or [], abbrev_to_id or {})
+                    for aid in matched:
+                        if aid not in rec_artifact_ids:
+                            rec_artifact_ids.append(aid)
+                    artifact_set_items.append({"title": smart_trim(txt, 140), "details": smart_trim(txt, 600), "tag": "", "rotation": "", "matchedId": matched[0] if matched else None})
+            elif mode == "weapons":
+                if elem.name == "li" and not weapon_items:
+                    matched = match_weapon_ids(txt, char_weapon_type, weapons_by_type or {}) if char_weapon_type else []
+                    for wid in matched:
+                        if wid not in rec_weapon_ids:
+                            rec_weapon_ids.append(wid)
+                    weapon_items.append({"title": smart_trim(txt, 140), "details": smart_trim(txt, 600), "tag": "", "rotation": "", "matchedId": matched[0] if matched else None})
+            elif mode == "teams":
+                classes = elem.get("class") or []
+                is_rot = "rot" in classes or txt.lower().startswith("sample rotation")
+                if is_rot and last_team_item is not None:
+                    rot_clean = re.sub(r"^Sample Rotation\s*", "", txt, flags=re.IGNORECASE).strip()
+                    last_team_item["rotation"] = smart_trim(
+                        f"{last_team_item['rotation']}\n{rot_clean}".strip() if last_team_item["rotation"] else rot_clean,
+                        700,
+                    )
+                elif last_team_item is not None and not is_rot:
+                    if len(last_team_item["details"]) < 500:
+                        last_team_item["details"] = smart_trim(
+                            f"{last_team_item['details']}\n{txt}".strip() if last_team_item["details"] else txt,
+                            650,
+                        )
+                elif elem.name == "li" and not team_items:
+                    team_items.append({"title": smart_trim(txt, 140), "details": smart_trim(txt, 600), "tag": cur_h2 or "", "rotation": "", "matchedId": None})
+            elif mode == "extra":
+                _append_extra(_active_heading(), txt)
+
+        # Finalize playstyles trim
+        for ps in playstyles:
+            ps["details"] = smart_trim(ps["details"], 900)
+
+        # Finalize extraSections (skip empty or already-covered headings)
+        for h in extra_order:
+            joined = "\n".join(extra_buffers[h]).strip()
+            if len(joined) >= 20 and len(extra_sections) < 8:
+                extra_sections.append({"heading": h, "content": smart_trim(joined, 1400)})
+
+        for h in raw_order:
+            hl = h.lower()
+            if hl in ("infographic", "credits", "table of contents"):
+                continue
+            joined = "\n".join(raw_buffers[h]).strip()
+            if joined and len(raw_sections) < 18:
+                raw_sections.append({"heading": h, "content": smart_trim(joined, 1600)})
+
+        # Build backward-compatible summary strings/lists (cleanly trimmed at word boundaries)
+        talent_prio = smart_trim("\n".join(dict.fromkeys(talent_prio_parts)), 900)
+        er_req_lines = [f"• {x['title']}: {x['details']}" for x in er_items[:10]] + er_notes[:4]
+        er_req = smart_trim("\n".join(er_req_lines), 1000)
+        substats_priority = smart_trim("\n".join(dict.fromkeys(substats_parts)), 700)
+        art_stats_lines = [f"{k}: {v}" for k, v in main_stats_slots.items()]
+        if substats_priority:
+            art_stats_lines.append(substats_priority)
+        art_stats = smart_trim("\n".join(art_stats_lines), 900)
+        art_sets_compat = [f"{x['title']} — {x['details']}" if x["details"] else x["title"] for x in artifact_set_items[:10]]
+        weapons_compat = [f"{x['title']} — {x['details']}" if x["details"] else x["title"] for x in weapon_items[:12]]
+        teams_compat = [f"{x['title']} — {x['details']}" if x["details"] else x["title"] for x in team_items[:12]]
+        combos_compat = smart_trim(
+            "\n".join(f"• {x['title']}: {x['details']}" if x["details"] else f"• {x['title']}" for x in combos_list[:8]),
+            1000,
+        )
+
+        has_structured = any([
+            talent_prio, er_items, er_req, main_stats_slots, art_stats,
+            artifact_set_items, weapon_items, team_items, playstyles, constellations_list,
+        ])
         tier = 1 if has_structured else (2 if raw_sections else 3)
-
-        ver_match = re.search(r"(?:Updated for|Version)\s+([0-9]+\.[0-9]+|Luna\s+[IVX]+)", article.get_text(" ", strip=True)[:800], re.IGNORECASE)
-        updated_ver = ver_match.group(1) if ver_match else None
 
         return {
             "characterId": char_id,
@@ -925,15 +1825,27 @@ def parse_kqm_guide(char_id: str, slug: str, url: str) -> dict[str, Any]:
             "updatedVersion": updated_ver,
             "fallbackTier": tier,
             "infographicUrl": info_url,
-            "pros": pros[:6],
-            "cons": cons[:6],
+            "pros": pros[:8],
+            "cons": cons[:8],
             "talentPriority": talent_prio,
             "erRequirements": er_req,
             "artifactStats": art_stats,
-            "artifactSets": art_sets[:8],
-            "weapons": weapons[:8],
-            "teams": teams[:8],
-            "combos": combos,
+            "artifactSets": art_sets_compat,
+            "weapons": weapons_compat,
+            "teams": teams_compat,
+            "combos": combos_compat,
+            "playstyles": playstyles[:8],
+            "constellationsList": constellations_list[:8],
+            "combosList": combos_list[:10],
+            "erItems": er_items[:10],
+            "mainStatsSlots": main_stats_slots,
+            "substatsPriority": substats_priority,
+            "artifactSetItems": artifact_set_items[:10],
+            "weaponItems": weapon_items[:14],
+            "teamItems": team_items[:14],
+            "recommendedWeaponIds": rec_weapon_ids[:14],
+            "recommendedArtifactSetIds": rec_artifact_ids[:10],
+            "extraSections": extra_sections,
             "rawSections": raw_sections,
         }
     except Exception:
@@ -1570,6 +2482,8 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
     avatars_en = fetch_json(f"{YATTA_BASE}/api/v2/en/avatar")["data"]["items"]
     weapons_ru = fetch_json(f"{YATTA_BASE}/api/v2/ru/weapon")["data"]["items"]
     weapons_en = fetch_json(f"{YATTA_BASE}/api/v2/en/weapon")["data"]["items"]
+    reliquary_ru = fetch_json(f"{YATTA_BASE}/api/v2/ru/reliquary")["data"]["items"]
+    reliquary_en = fetch_json(f"{YATTA_BASE}/api/v2/en/reliquary")["data"]["items"]
     mats_ru = fetch_json(f"{YATTA_BASE}/api/v2/ru/material")["data"]["items"]
     mats_en = fetch_json(f"{YATTA_BASE}/api/v2/en/material")["data"]["items"]
     dd_ru = fetch_json(f"{YATTA_BASE}/api/v2/ru/dailyDungeon")["data"]
@@ -1577,8 +2491,40 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
     mons_ru = fetch_json(f"{YATTA_BASE}/api/v2/ru/monster")["data"]["items"]
     mons_en = fetch_json(f"{YATTA_BASE}/api/v2/en/monster")["data"]["items"]
 
+    # Build artifacts.json from Yatta reliquary RU + EN
+    artifacts_out: list[dict[str, Any]] = []
+    for aid, a_ru in reliquary_ru.items():
+        a_en = reliquary_en.get(aid) or {}
+        name_ru = clean_game_text(a_ru.get("name"))
+        name_en = clean_game_text(a_en.get("name") or a_ru.get("route") or name_ru)
+        levels = a_ru.get("levelList") or [5]
+        max_rarity = max(int(x) for x in levels) if levels else 5
+        icon = str(a_ru.get("icon") or a_en.get("icon") or "")
+        aff_ru = a_ru.get("affixList") or {}
+        aff_en = a_en.get("affixList") or {}
+        ru_vals = [clean_game_text(aff_ru[k]) for k in sorted(aff_ru.keys())] if isinstance(aff_ru, dict) else []
+        en_vals = [clean_game_text(aff_en[k]) for k in sorted(aff_en.keys())] if isinstance(aff_en, dict) else []
+        artifacts_out.append(
+            {
+                "id": str(aid),
+                "goodKey": to_good_key(name_en),
+                "nameRu": name_ru,
+                "nameEn": name_en,
+                "maxRarity": max_rarity,
+                "iconUrl": f"{YATTA_BASE}/assets/UI/reliquary/{icon}.png" if icon else "",
+                "bonus2Ru": ru_vals[0] if len(ru_vals) >= 1 else "",
+                "bonus4Ru": ru_vals[1] if len(ru_vals) >= 2 else "",
+                "bonus2En": en_vals[0] if len(en_vals) >= 1 else "",
+                "bonus4En": en_vals[1] if len(en_vals) >= 2 else "",
+                "_sortOrder": int(a_ru.get("sortOrder") or 9999),
+            }
+        )
+    artifacts_out.sort(key=lambda x: (-x["maxRarity"], x["_sortOrder"], x["id"]))
+    for a in artifacts_out:
+        a.pop("_sortOrder", None)
+
     # Build dungeons.json
-    print("[2/7] Building dungeons & materials...")
+    print("[2/7] Building dungeons, artifacts & materials...")
     dungeons_by_day: dict[str, list[dict[str, Any]]] = {}
     material_days: dict[str, list[int]] = {}
     material_dungeon_name: dict[str, tuple[str, str]] = {}
@@ -1710,23 +2656,95 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
         if wid in weapon_details_en:
             weapons_out_en.append(build_weapon_record(wid, en_sum, en_sum, weapon_details_en[wid], weapon_curve, "en", config))
 
-    # Optional Lunaris Beta characters
+    # Lunaris Beta characters, beta materials & beta buffs on existing characters
     lunaris_beta_ver: str | None = None
     try:
         v_obj = fetch_json(f"{LUNARIS_BASE}/data/version.json", retries=2, timeout=12)
         if isinstance(v_obj, dict) and v_obj.get("version"):
             lunaris_beta_ver = str(v_obj["version"])
+            lunaris_live_ver = find_lunaris_live_version(v_obj.get("versions") or [], lunaris_beta_ver)
             cl = fetch_json(f"{LUNARIS_BASE}/data/{lunaris_beta_ver}/charlist.json", retries=2, timeout=15) or {}
             existing_ids = set(char_ids)
-            beta_cids = [k for k in cl.keys() if k not in existing_ids and "_" not in k and cl[k].get("weaponType") in WEAPON_TYPE_MAP]
+            beta_cids = [
+                k for k in cl.keys()
+                if k not in existing_ids and "_" not in k and "-" not in k and resolve_weapon_type(cl[k].get("weaponType"))
+                and cl[k].get("weaponType") in WEAPON_TYPE_MAP
+            ]
+            referenced_beta_mat_ids: set[str] = set()
             for bcid in beta_cids:
                 d_ru = fetch_json(f"{LUNARIS_BASE}/data/{lunaris_beta_ver}/ru/char/{bcid}.json", retries=1, timeout=12)
                 d_en = fetch_json(f"{LUNARIS_BASE}/data/{lunaris_beta_ver}/en/char/{bcid}.json", retries=1, timeout=12)
                 if d_ru:
-                    characters_ru.append(build_lunaris_beta_character(bcid, cl[bcid], d_ru, "ru"))
+                    rec_b_ru = build_lunaris_beta_character(bcid, cl[bcid], d_ru, "ru", config, lunaris_beta_ver)
+                    characters_ru.append(rec_b_ru)
+                    for st in rec_b_ru["ascensionCosts"]:
+                        referenced_beta_mat_ids.update(st["items"].keys())
+                    for tc in rec_b_ru["talentCosts"]:
+                        referenced_beta_mat_ids.update(tc["items"].keys())
                 if d_en:
-                    characters_en.append(build_lunaris_beta_character(bcid, cl[bcid], d_en, "en"))
-            print(f"    Lunaris beta {lunaris_beta_ver}: added {len(beta_cids)} beta characters.")
+                    characters_en.append(build_lunaris_beta_character(bcid, cl[bcid], d_en, "en", config, lunaris_beta_ver))
+
+            # Add any unreleased beta materials from Lunaris materiallist.json so calculator/planner never show raw IDs
+            missing_mats = [m for m in referenced_beta_mat_ids if m not in materials_out]
+            if missing_mats:
+                mat_list = fetch_json(f"{LUNARIS_BASE}/data/{lunaris_beta_ver}/materiallist.json", retries=2, timeout=15) or {}
+                qual_map = {"QUALITY_ORANGE": 5, "QUALITY_PURPLE": 4, "QUALITY_BLUE": 3, "QUALITY_GREEN": 2, "QUALITY_WHITE": 1}
+                for mid in missing_mats:
+                    lm = mat_list.get(mid)
+                    if not isinstance(lm, dict):
+                        continue
+                    ic = str(lm.get("icon") or "")
+                    nm_en = clean_game_text(lm.get("enName") or mid)
+                    nm_ru = clean_game_text(lm.get("ruName") or nm_en)
+                    rar = qual_map.get(str(lm.get("qualityType") or ""), 4)
+                    cat = classify_material(mid, {"rank": rar, "type": lm.get("type")}, material_days)
+                    materials_out[mid] = {
+                        "id": mid,
+                        "goodKey": to_good_key(nm_en),
+                        "nameRu": nm_ru,
+                        "nameEn": nm_en,
+                        "rarity": rar,
+                        "category": cat,
+                        "icon": ic,
+                        "iconUrl": f"{LUNARIS_BASE}/data/assets/items/{ic}.png" if ic else "",
+                        "craftFromId": None,
+                        "days": material_days.get(mid, []),
+                        "dungeonNameRu": None,
+                        "dungeonNameEn": None,
+                    }
+                infer_craft_chains(materials_out)
+
+            # Detect real beta buffs on existing characters (diffing Lunaris live_ver vs lunaris_beta_ver)
+            buffed_count = 0
+            if lunaris_live_ver:
+                en_by_id = {c["id"]: c for c in characters_en}
+                ru_by_id = {c["id"]: c for c in characters_ru}
+                candidate_existing = [
+                    cid for cid in cl.keys()
+                    if cid in en_by_id and not cid.startswith("10000005") and not cid.startswith("10000007")
+                ]
+
+                def _fetch_lunaris_pair(args: tuple[str, str]) -> tuple[str, dict[str, Any] | None, dict[str, Any] | None]:
+                    lang_code, cid = args
+                    live_d = fetch_json(f"{LUNARIS_BASE}/data/{lunaris_live_ver}/{lang_code}/char/{cid}.json", retries=1, timeout=12)
+                    beta_d = fetch_json(f"{LUNARIS_BASE}/data/{lunaris_beta_ver}/{lang_code}/char/{cid}.json", retries=1, timeout=12)
+                    return cid, live_d, beta_d
+
+                overrides = config.get("talentLevelOverrides") or {}
+                buffed_cids: list[str] = []
+                with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+                    for cid, live_en, beta_en in pool.map(_fetch_lunaris_pair, [("en", cid) for cid in candidate_existing]):
+                        if live_en and beta_en:
+                            if compute_beta_buff_overlay(en_by_id[cid], live_en, beta_en, overrides, lunaris_beta_ver):
+                                buffed_cids.append(cid)
+
+                if buffed_cids:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+                        for cid, live_ru, beta_ru in pool.map(_fetch_lunaris_pair, [("ru", cid) for cid in buffed_cids]):
+                            if live_ru and beta_ru and cid in ru_by_id:
+                                compute_beta_buff_overlay(ru_by_id[cid], live_ru, beta_ru, overrides, lunaris_beta_ver)
+                    buffed_count = len(buffed_cids)
+            print(f"    Lunaris beta {lunaris_beta_ver} (vs {lunaris_live_ver}): added {len(beta_cids)} new beta chars, {buffed_count} buffed existing chars.")
     except Exception as exc:
         print(f"    Lunaris beta optional fetch skipped: {exc}")
 
@@ -1736,8 +2754,8 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
             characters_ru.append(extra_c)
             characters_en.append(extra_c)
 
-    # Fetch Bosses (Weekly + World Bosses from Yatta + ALL Local Legends from EN/RU Wiki)
-    print("[5/7] Building Bosses & ALL Local Legends (Yatta + EN/RU Wiki guides & true immunities)...")
+    # Fetch Bosses (Weekly + World Bosses from Yatta + ALL Local Legends from EN Wiki)
+    print("[5/7] Building Bosses & ALL Local Legends (Yatta drops + Wiki resistances/immunities)...")
     boss_candidates: list[str] = []
     world_boss_keywords = (
         "hypostasis", "regisvine", "oceanid", "maguu", "manifestation", "wolflord",
@@ -1793,6 +2811,7 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
                 "isWeekly": is_weekly,
                 "dRu": d_ru,
                 "dEn": d_en or {},
+                "entries": entries,
                 "entry": entry,
                 "nameRu": name_ru,
                 "nameEn": name_en,
@@ -1804,7 +2823,7 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
     all_local_legends = parse_all_local_legends_from_wiki(mons_en, mons_ru)
     print(f"    Discovered {len(raw_boss_records)} Weekly/World bosses + {len(all_local_legends)} Local Legends across all regions")
 
-    # Collect unique EN Wiki pages to fetch concurrently
+    # Fetch EN Wiki pages for Enemy Stats (resistances & true immunities), RU langlinks & RU names
     en_pages_needed = sorted(
         {
             *(b["wikiPageEn"] for b in raw_boss_records if b["wikiPageEn"]),
@@ -1816,7 +2835,7 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
         for pg, bundle in zip(en_pages_needed, pool.map(lambda p: fetch_wiki_page_bundle(p, "en"), en_pages_needed)):
             en_wiki_cache[pg] = bundle
 
-    # Discover existing RU Wiki pages via fast batch query (both langlinks & Russian display names)
+    # Batch-check existing RU Wiki titles for clean Russian Wiki URLs
     ru_title_candidates: list[str] = []
     for b in raw_boss_records:
         ru_title_candidates.append(b["nameRu"])
@@ -1838,12 +2857,7 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
             ru_title_candidates.append(eb["ruTitle"])
 
     ru_existing_map = batch_check_ru_wiki_titles(ru_title_candidates)
-    ru_pages_to_fetch = sorted(set(ru_existing_map.values()))
-    ru_wiki_cache: dict[str, dict[str, Any] | None] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
-        for pg, bundle in zip(ru_pages_to_fetch, pool.map(lambda p: fetch_wiki_page_bundle(p, "ru"), ru_pages_to_fetch)):
-            ru_wiki_cache[pg] = bundle
-    print(f"    Fetched Wiki guides: EN={sum(1 for v in en_wiki_cache.values() if v)}/{len(en_pages_needed)}, RU={sum(1 for v in ru_wiki_cache.values() if v)}/{len(ru_pages_to_fetch)}")
+    print(f"    Resolved Wiki metadata: EN={sum(1 for v in en_wiki_cache.values() if v)}/{len(en_pages_needed)}, RU links={len(set(ru_existing_map.values()))}")
 
     bosses_out: list[dict[str, Any]] = []
     for rec in raw_boss_records:
@@ -1851,6 +2865,7 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
         d_ru = rec["dRu"]
         d_en = rec["dEn"]
         entry = rec["entry"]
+        entries = rec["entries"]
         name_ru = rec["nameRu"]
         name_en = rec["nameEn"]
 
@@ -1868,8 +2883,6 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
 
         en_bundle = en_wiki_cache.get(rec["wikiPageEn"])
         immunities: list[str] = list(INNATE_IMMUNITIES.get(name_en.lower(), []))
-        mechanics_en = ""
-        tactics_en = ""
         wiki_url_en = wiki_url(en_bundle["title"], "en") if en_bundle else wiki_url(rec["wikiPageEn"], "en")
 
         if en_bundle and en_bundle.get("wikitext"):
@@ -1879,50 +2892,46 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
                     immunities.append(im)
             if w_res:
                 res_map.update(w_res)
-            mechanics_en, tactics_en = parse_wiki_combat_guide(en_bundle["wikitext"], "en")
 
         # Remove immune elements from numeric resistances (NEVER display 100% for true immunity!)
         for im in immunities:
             res_map.pop(im, None)
 
-        # RU Wiki combat guide + Yatta real gameplay tips (NEVER specialName/title or boilerplate!)
         ru_wiki_title = ru_existing_map.get(name_ru) or (
             ru_existing_map.get(en_bundle["ruTitle"]) if en_bundle and en_bundle.get("ruTitle") else None
         )
-        ru_bundle = ru_wiki_cache.get(ru_wiki_title) if ru_wiki_title else None
-        wiki_url_ru = wiki_url(ru_bundle["title"], "ru") if ru_bundle else ""
-        mechanics_ru, tactics_ru = (
-            parse_wiki_combat_guide(ru_bundle["wikitext"], "ru") if ru_bundle and ru_bundle.get("wikitext") else ("", "")
-        )
+        wiki_url_ru = wiki_url(ru_wiki_title, "ru") if ru_wiki_title else ""
 
-        # Prepend official Yatta combat tutorials (tips) when present
-        yatta_tips_ru = ""
-        yatta_tips_en = ""
-        raw_tips_ru = d_ru.get("tips") or {}
-        raw_tips_en = d_en.get("tips") or {}
-        if isinstance(raw_tips_ru, dict) and raw_tips_ru:
-            yatta_tips_ru = "\n\n".join(
-                clean_game_text(t.get("description")) for t in raw_tips_ru.values() if isinstance(t, dict) and t.get("description")
-            )[:900]
-        if isinstance(raw_tips_en, dict) and raw_tips_en:
-            yatta_tips_en = "\n\n".join(
-                clean_game_text(t.get("description")) for t in raw_tips_en.values() if isinstance(t, dict) and t.get("description")
-            )[:900]
-
-        if yatta_tips_ru:
-            tactics_ru = f"{yatta_tips_ru}\n\n{tactics_ru}".strip() if tactics_ru else yatta_tips_ru
-        if yatta_tips_en:
-            tactics_en = f"{yatta_tips_en}\n\n{tactics_en}".strip() if tactics_en else yatta_tips_en
-
-        # Extract drop material IDs & linked characters
-        drop_ids: list[str] = []
-        raw_rewards = entry.get("reward") or {}
-        if isinstance(raw_rewards, dict):
+        # Aggregate drop material IDs across ALL sub-entries (fixes Doctor 29130201 & Matrix 29170101!)
+        # Order weekly & boss signature drops BEFORE gems so signature drops are never truncated.
+        primary_drops: list[str] = []
+        gem_drops: list[str] = []
+        boss_drop_fallbacks = {
+            "29122000": ["113073", "113074", "113075"],  # The Game Before the Gate: Knight / Rook / Queen
+            "26050801": ["113032"],                      # Bolteater Bathysmal Vishap: Dragonheir's False Fin
+        }
+        for sub_e in entries:
+            raw_rewards = sub_e.get("reward") if isinstance(sub_e, dict) else None
+            if not isinstance(raw_rewards, dict):
+                continue
             for rid in raw_rewards.keys():
-                if str(rid) in materials_out and materials_out[str(rid)]["category"] in ("boss", "weekly", "gem"):
-                    drop_ids.append(str(rid))
+                srid = str(rid)
+                mat = materials_out.get(srid)
+                if not mat:
+                    continue
+                cat = mat.get("category")
+                if cat in ("weekly", "boss") and srid not in primary_drops:
+                    primary_drops.append(srid)
+                elif cat == "gem" and srid not in gem_drops:
+                    gem_drops.append(srid)
+        if not primary_drops and mid in boss_drop_fallbacks:
+            for fid in boss_drop_fallbacks[mid]:
+                if fid in materials_out and fid not in primary_drops:
+                    primary_drops.append(fid)
+        drop_ids = (primary_drops + gem_drops)[:12]
+
         linked_chars: list[str] = []
-        for did in drop_ids:
+        for did in primary_drops + gem_drops:
             for cid in boss_drop_to_chars.get(did, []):
                 if cid not in linked_chars:
                     linked_chars.append(cid)
@@ -1936,29 +2945,29 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
                 "category": "weekly" if rec["isWeekly"] else "world",
                 "region": "",
                 "iconUrl": f"{YATTA_BASE}/assets/UI/monster/{icon}.png" if icon else "",
-                "descriptionRu": clean_game_text(d_ru.get("description"))[:600],
-                "descriptionEn": clean_game_text(d_en.get("description"))[:600],
+                "descriptionRu": smart_trim(clean_game_text(d_ru.get("description")), 900),
+                "descriptionEn": smart_trim(clean_game_text(d_en.get("description")), 900),
                 "resistances": res_map,
                 "immunities": immunities,
-                "mechanicsRu": mechanics_ru,
-                "mechanicsEn": mechanics_en,
-                "tacticsRu": tactics_ru,
-                "tacticsEn": tactics_en,
+                # Auto-parsed Wiki combat mechanics intentionally hidden until curated boss guides land
+                "mechanicsRu": "",
+                "mechanicsEn": "",
+                "tacticsRu": "",
+                "tacticsEn": "",
                 "wikiUrlEn": wiki_url_en,
                 "wikiUrlRu": wiki_url_ru,
-                "dropMaterialIds": drop_ids[:10],
-                "characterIds": linked_chars[:20],
+                "dropMaterialIds": drop_ids,
+                "characterIds": linked_chars[:30],
             }
         )
 
-    # Build ALL 56 Local Legends with real icons, localized RU names, true immunities & Wiki guides
+    # Build ALL Local Legends with real icons, localized RU names, true immunities & clean Wiki links
     for leg in all_local_legends:
         name_en = leg["nameEn"]
         lookup_key = name_en.strip('"').lower()
         curated = curated_legends_by_en.get(lookup_key) or {}
         en_bundle = en_wiki_cache.get(leg["wikiPageEn"])
 
-        # Resolve official Russian name
         ol_ru = extract_ru_other_language(en_bundle["wikitext"]) if en_bundle and en_bundle.get("wikitext") else ""
         name_ru = (
             curated.get("nameRu")
@@ -1977,8 +2986,6 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
             if cim not in immunities:
                 immunities.append(cim)
 
-        mechanics_en = ""
-        tactics_en = ""
         wiki_url_en = wiki_url(en_bundle["title"], "en") if en_bundle else wiki_url(leg["wikiPageEn"], "en")
         if en_bundle and en_bundle.get("wikitext"):
             w_res, w_imm = parse_wiki_enemy_stats(en_bundle["wikitext"], prefer_local_legend=True)
@@ -1987,25 +2994,15 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
                     immunities.append(im)
             if w_res:
                 res_map = w_res
-            mechanics_en, tactics_en = parse_wiki_combat_guide(en_bundle["wikitext"], "en")
 
         for im in immunities:
             res_map.pop(im, None)
 
-        # RU Wiki combat guide if page exists, merged with curated Russian tactics where provided
         ru_clean_key = name_ru.strip("«»")
         ru_wiki_title = ru_existing_map.get(ru_clean_key) or (
             ru_existing_map.get(en_bundle["ruTitle"]) if en_bundle and en_bundle.get("ruTitle") else None
         )
-        ru_bundle = ru_wiki_cache.get(ru_wiki_title) if ru_wiki_title else None
-        wiki_url_ru = wiki_url(ru_bundle["title"], "ru") if ru_bundle else ""
-        mechanics_ru, tactics_ru = (
-            parse_wiki_combat_guide(ru_bundle["wikitext"], "ru") if ru_bundle and ru_bundle.get("wikitext") else ("", "")
-        )
-        if curated.get("mechanicsRu"):
-            mechanics_ru = curated["mechanicsRu"]
-        if curated.get("tacticsRu"):
-            tactics_ru = curated["tacticsRu"]
+        wiki_url_ru = wiki_url(ru_wiki_title, "ru") if ru_wiki_title else ""
 
         icon_url = f"{YATTA_BASE}/assets/UI/monster/{leg['iconName']}.png" if leg["iconName"] else curated.get("iconUrl", "")
         desc_ru = curated.get("descriptionRu") or ""
@@ -2023,10 +3020,10 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
                 "descriptionEn": desc_en,
                 "resistances": res_map,
                 "immunities": immunities,
-                "mechanicsRu": mechanics_ru,
-                "mechanicsEn": mechanics_en,
-                "tacticsRu": tactics_ru,
-                "tacticsEn": tactics_en,
+                "mechanicsRu": "",
+                "mechanicsEn": "",
+                "tacticsRu": "",
+                "tacticsEn": "",
                 "wikiUrlEn": wiki_url_en,
                 "wikiUrlRu": wiki_url_ru,
                 "dropMaterialIds": [],
@@ -2034,8 +3031,9 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
             }
         )
 
-    # Parse KQM Quick Guides (isolated per-guide with 3-tier fallback!)
-    print("[6/7] Fetching KQM Quick Guides (per-guide isolated fallback)...")
+    # Parse KQM Quick Guides (clean structured parser + weapon/artifact ID recommendations!)
+    print("[6/7] Fetching KQM Quick Guides (clean structured parser + recommended gear IDs)...")
+    weapons_by_type, art_entries, abbrev_to_id = build_kqm_matchers(weapons_out_en, artifacts_out)
     slug_overrides = config.get("kqmSlugOverrides") or {}
     kqm_homepage = fetch_text(KQM_HOME, retries=2, timeout=20) or ""
     discovered_slugs: dict[str, str] = {}
@@ -2049,18 +3047,16 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
                 full_url = href if href.startswith("http") else f"https://keqingmains.com{href}"
                 discovered_slugs[slug] = full_url
 
-    # Match each character to KQM slug
-    kqm_targets: list[tuple[str, str, str]] = []
+    # Match each character to KQM slug + weapon type
+    kqm_targets: list[tuple[str, str, str, str]] = []
     for c_en in characters_en:
         cid = c_en["id"]
         if cid.startswith("10000007-"):
-            # Lumine shares Traveler KQM guide with Aether
             aether_cid = cid.replace("10000007-", "10000005-")
             slug = slug_overrides.get(aether_cid)
         else:
             slug = slug_overrides.get(cid)
         if not slug:
-            # Try exact hyphenated full name, then last word (e.g., Kamisato Ayaka -> ayaka)
             en_slug = re.sub(r"[^a-z0-9]+", "-", c_en["name"].lower()).strip("-")
             parts = en_slug.split("-")
             if en_slug in discovered_slugs:
@@ -2070,15 +3066,19 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
             elif parts and parts[0] in discovered_slugs:
                 slug = parts[0]
         if slug and slug in discovered_slugs:
-            kqm_targets.append((cid, slug, discovered_slugs[slug]))
+            kqm_targets.append((cid, slug, discovered_slugs[slug], str(c_en.get("weaponType") or "Sword")))
 
-    # Deduplicate fetches by slug so Lumine/Aether don't fetch twice
-    unique_slugs = sorted({(slug, url) for _, slug, url in kqm_targets})
+    # Deduplicate fetches by (slug, url, weaponType) so Lumine/Aether don't fetch twice
+    slug_meta: dict[str, tuple[str, str]] = {}
+    for _, slug, url, wtype in kqm_targets:
+        if slug not in slug_meta:
+            slug_meta[slug] = (url, wtype)
+    unique_slugs = sorted((slug, url, wtype) for slug, (url, wtype) in slug_meta.items())
     parsed_by_slug: dict[str, dict[str, Any]] = {}
 
-    def _fetch_kqm(item: tuple[str, str]) -> tuple[str, dict[str, Any]]:
-        slug, url = item
-        return slug, parse_kqm_guide("", slug, url)
+    def _fetch_kqm(item: tuple[str, str, str]) -> tuple[str, dict[str, Any]]:
+        slug, url, wtype = item
+        return slug, parse_kqm_guide("", slug, url, wtype, weapons_by_type, art_entries, abbrev_to_id)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         for slug, guide in pool.map(_fetch_kqm, unique_slugs):
@@ -2086,7 +3086,7 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
 
     kqm_guides_out: dict[str, dict[str, Any]] = {}
     tier_counts = {1: 0, 2: 0, 3: 0}
-    for cid, slug, _ in kqm_targets:
+    for cid, slug, _, _ in kqm_targets:
         g = dict(parsed_by_slug[slug])
         g["characterId"] = cid
         kqm_guides_out[cid] = g
@@ -2098,6 +3098,8 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
         "tier1Structured": tier_counts[1],
         "tier2RawSections": tier_counts[2],
         "tier3LinkFallback": tier_counts[3],
+        "withRecommendedWeapons": sum(1 for g in kqm_guides_out.values() if g.get("recommendedWeaponIds")),
+        "withRecommendedArtifacts": sum(1 for g in kqm_guides_out.values() if g.get("recommendedArtifactSetIds")),
     }
 
     # Fetch Promo Codes
@@ -2133,6 +3135,7 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
         "characters_en.json": characters_en,
         "weapons_ru.json": weapons_out_ru,
         "weapons_en.json": weapons_out_en,
+        "artifacts.json": artifacts_out,
         "materials.json": materials_out,
         "dungeons.json": {"byDay": dungeons_by_day, "materialDays": material_days},
         "kqm_guides.json": kqm_guides_out,
@@ -2142,7 +3145,7 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
     }
 
     manifest = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "generatedAt": now_iso,
         "dataVersion": data_ver,
         "lunarisBetaVersion": lunaris_beta_ver,
@@ -2151,6 +3154,7 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
             "charactersEn": len(characters_en),
             "weaponsRu": len(weapons_out_ru),
             "weaponsEn": len(weapons_out_en),
+            "artifactSets": len(artifacts_out),
             "materials": len(materials_out),
             "bosses": len(bosses_out),
             "kqmGuides": len(kqm_guides_out),
@@ -2177,7 +3181,7 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
     print("KQM report:", json.dumps(kqm_report, ensure_ascii=False))
 
     if verify:
-        return run_verification(out_dir, characters_ru, characters_en, weapons_out_ru, bosses_out, kqm_guides_out, promo_out)
+        return run_verification(out_dir, characters_ru, characters_en, weapons_out_ru, artifacts_out, bosses_out, kqm_guides_out, promo_out)
     return 0
 
 
@@ -2186,6 +3190,7 @@ def run_verification(
     characters_ru: list[dict[str, Any]],
     characters_en: list[dict[str, Any]],
     weapons_ru: list[dict[str, Any]],
+    artifacts_out: list[dict[str, Any]],
     bosses: list[dict[str, Any]],
     kqm_guides: dict[str, dict[str, Any]],
     promo_codes: list[dict[str, Any]],
@@ -2197,14 +3202,16 @@ def run_verification(
         errors.append(f"Expected >=135 characters RU/EN, got RU={len(characters_ru)} EN={len(characters_en)}")
     if len(weapons_ru) < 180:
         errors.append(f"Expected >=180 weapons, got {len(weapons_ru)}")
+    if len(artifacts_out) < 55:
+        errors.append(f"Expected >=55 artifact sets, got {len(artifacts_out)}")
     if len(kqm_guides) < 100:
         errors.append(f"Expected >=100 KQM guides, got {len(kqm_guides)}")
-    if len(bosses) < 20:
-        errors.append(f"Expected >=20 bosses & local legends, got {len(bosses)}")
+    if len(bosses) < 90:
+        errors.append(f"Expected >=90 bosses & local legends, got {len(bosses)}")
     if len(promo_codes) < 1:
         errors.append("Expected >=1 promo code from hoyo-codes.seria.moe")
 
-    # Verify dictionary tooltips present on modern chars (e.g. Skirk 10000114)
+    # Verify dictionary tooltips present on modern chars
     dict_chars = [c for c in characters_ru if c.get("dictionary")]
     if not dict_chars:
         errors.append("No character had Yatta dictionary tooltips parsed")
@@ -2229,8 +3236,22 @@ def run_verification(
             errors.append(f"{cid} missing Lv.10 or Lv.13 scalings on combat talents")
     print("OK: Verified Clorinde, Tartaglia, Lyney C3/C5 extraTalentIndex and Lv.10/Lv.13 scalings")
 
-    # Verify Exaiphanes Blade (11521) & Favonius Sword (11401) R1/R5 rules
+    # Verify weaponType mapping across all 5 types + specific iconic weapons (Amos' Bow MUST be Bow!)
     w_by_id = {w["id"]: w for w in weapons_ru}
+    w_type_counts: dict[str, int] = {}
+    for w in weapons_ru:
+        wt = w.get("weaponType", "")
+        w_type_counts[wt] = w_type_counts.get(wt, 0) + 1
+    for wt in ("Sword", "Claymore", "Polearm", "Catalyst", "Bow"):
+        if w_type_counts.get(wt, 0) < 20:
+            errors.append(f"Expected >=20 weapons of type {wt}, got {w_type_counts}")
+    for wid, expected_type in [("15502", "Bow"), ("12502", "Claymore"), ("13501", "Polearm"), ("14502", "Catalyst"), ("11401", "Sword")]:
+        w = w_by_id.get(wid)
+        if not w or w.get("weaponType") != expected_type:
+            errors.append(f"Weapon {wid} expected type {expected_type}, got {w.get('weaponType') if w else None}")
+    print(f"OK: Verified all 5 weapon types {w_type_counts} including Amos' Bow (15502) == Bow")
+
+    # Verify Exaiphanes Blade (11521) & Favonius Sword (11401) R1/R5 rules
     w_fav = w_by_id.get("11401")
     w_exa = w_by_id.get("11521")
     if not w_fav or "/" not in w_fav.get("passiveR1R5", ""):
@@ -2239,19 +3260,58 @@ def run_verification(
         errors.append(f"Exaiphanes Blade (11521) expected structural R1:/R5: split, got: {w_exa.get('passiveR1R5') if w_exa else None}")
     print("OK: Verified 11401 (R1/R5 slash) and 11521 (Exaiphanes Blade structural R1:/R5:)")
 
-    # Verify Bosses & Local Legends: full roster, zero fake fluff, true immunities, and 100% HTTP 200 icons
+    # Verify Lunaris Beta characters have full kits & costs, and real beta buffs are detected without wording-only noise
+    beta_chars = [c for c in characters_ru if c.get("beta")]
+    for bc in beta_chars:
+        combat = [t for t in bc.get("talents") or [] if t.get("talentIndex") in (1, 2, 9)]
+        if len(combat) < 3 or not all(t.get("description") and t.get("scalings10") for t in combat):
+            errors.append(f"Beta character {bc['id']} ({bc['name']}) missing full combat talents/scalings")
+        if len(bc.get("constellations") or []) < 6:
+            errors.append(f"Beta character {bc['id']} ({bc['name']}) has <6 constellations")
+    buffed_chars = [c for c in characters_ru if c.get("hasBetaBuffs")]
+    print(f"OK: Verified {len(beta_chars)} beta characters with full kits & {len(buffed_chars)} existing characters with real beta buffs")
+    # Ensure wording-only diff (Anastasya 10000149) is NOT falsely flagged as a beta buff
+    anastasya = by_id.get("10000149")
+    if anastasya and anastasya.get("hasBetaBuffs"):
+        errors.append("Anastasya (10000149) was falsely flagged with hasBetaBuffs for wording-only diff!")
+
+    # Verify KQM guides: clean Teams (no combo glossary), no mid-word truncation, and recommended weapon/artifact IDs
+    sandrone_kqm = next((g for g in kqm_guides.values() if g.get("slug") == "sandrone"), None)
+    if sandrone_kqm:
+        teams_blob = " ".join(sandrone_kqm.get("teams") or [])
+        if "N = Normal Attack" in teams_blob or "tE = Tap Skill" in teams_blob:
+            errors.append("Sandrone KQM teams still contain leaked combo glossary!")
+        if not sandrone_kqm.get("recommendedWeaponIds") or not sandrone_kqm.get("recommendedArtifactSetIds"):
+            errors.append(f"Sandrone KQM missing matched weapon/artifact IDs: w={sandrone_kqm.get('recommendedWeaponIds')} a={sandrone_kqm.get('recommendedArtifactSetIds')}")
+        if not sandrone_kqm.get("playstyles") or not sandrone_kqm.get("constellationsList") or not sandrone_kqm.get("teamItems"):
+            errors.append("Sandrone KQM missing playstyles/constellationsList/teamItems")
+        print(
+            f"OK: Sandrone KQM verified — playstyles={len(sandrone_kqm['playstyles'])}, "
+            f"cons={len(sandrone_kqm['constellationsList'])}, weapons={len(sandrone_kqm['recommendedWeaponIds'])}, "
+            f"artifacts={len(sandrone_kqm['recommendedArtifactSetIds'])}, teams={len(sandrone_kqm['teamItems'])}"
+        )
+
+    # Verify Bosses & Local Legends: full roster, weekly boss drops + chars (incl. Doctor & Matrix), zero auto-parsed mechanics, true immunities
     legends = [b for b in bosses if b.get("category") == "legend"]
+    weekly_bosses = [b for b in bosses if b.get("category") == "weekly"]
     if len(legends) < 50:
         errors.append(f"Expected >=50 Local Legends across all regions, got {len(legends)}")
     else:
         print(f"OK: {len(legends)} Local Legends parsed across regions: {sorted({b.get('region', '') for b in legends})}")
 
+    boss_by_id = {b["id"]: b for b in bosses}
+    for wb in weekly_bosses:
+        if not wb.get("dropMaterialIds"):
+            errors.append(f"Weekly boss {wb['id']} ({wb['nameEn']}) has empty dropMaterialIds!")
+    for special_id in ("29130201", "29170101"):
+        sb = boss_by_id.get(special_id)
+        if sb and (not sb.get("dropMaterialIds") or not sb.get("characterIds")):
+            errors.append(f"Weekly boss {special_id} ({sb['nameEn']}) missing drops or characterIds: drops={sb.get('dropMaterialIds')} chars={sb.get('characterIds')}")
+    print(f"OK: Verified dropMaterialIds on all {len(weekly_bosses)} Weekly Bosses (incl. Doctor & Matrix)")
+
     for b in bosses:
-        blob = " ".join([b.get("mechanicsRu", ""), b.get("mechanicsEn", ""), b.get("tacticsRu", ""), b.get("tacticsEn", "")])
-        if "Стандартные базовые резисты" in blob or "Baseline 10% elemental resistances" in blob:
-            errors.append(f"Boss {b['id']} ({b['nameEn']}) still contains banned generic resistance fluff")
-        if "Изгой паралогизма" in b.get("mechanicsRu", ""):
-            errors.append(f"Boss {b['id']} still places specialName in mechanicsRu")
+        if b.get("mechanicsRu") or b.get("mechanicsEn") or b.get("tacticsRu") or b.get("tacticsEn"):
+            errors.append(f"Boss {b['id']} still has auto-parsed mechanics/tactics enabled")
         if not b.get("iconUrl"):
             errors.append(f"Boss/Legend {b['id']} ({b['nameEn']}) missing iconUrl")
         for im in b.get("immunities") or []:
@@ -2277,7 +3337,7 @@ def run_verification(
     viv = boss_by_en.get("vivianne of the lake")
     if viv and "UI_MonsterIcon_Necalevia_Big.png" not in viv.get("iconUrl", ""):
         errors.append(f"Vivianne of the Lake has wrong iconUrl: {viv.get('iconUrl')}")
-    print("OK: Verified true immunities (no 100% resist), zero fake fluff, and Vivianne icon")
+    print("OK: Verified true immunities (no 100% resist), hidden auto-mechanics, and Vivianne icon")
 
     # Verify HTTP 200 on ALL unique boss & Local Legend icon URLs concurrently
     unique_boss_icons = sorted({b["iconUrl"] for b in bosses if b.get("iconUrl")})
@@ -2299,18 +3359,22 @@ def run_verification(
     else:
         print(f"OK: Verified HTTP 200 on all {len(unique_boss_icons)} unique Boss & Local Legend icons")
 
-    # Verify direct HTTP 200 on sample Yatta UI & pack.skowt.cc assets without cookies/Referer
+    # Verify direct HTTP 200 on sample Yatta UI, reliquary, Lunaris beta, and pack.skowt.cc assets
     sample_assets = [
         f"{YATTA_BASE}/assets/UI/UI_AvatarIcon_Clorinde.png",
         f"{YATTA_BASE}/assets/UI/UI_EquipIcon_Sword_WeaponQuestSnezhnaya.png",
         f"{YATTA_BASE}/assets/UI/monster/UI_MonsterIcon_Dvalin.png",
+        artifacts_out[0]["iconUrl"],
         "https://pack.skowt.cc/game/genshin-impact-icon-thumb.webp",
     ]
+    for bc in beta_chars[:2]:
+        if bc.get("iconUrl"):
+            sample_assets.append(bc["iconUrl"])
     for url in sample_assets:
         r = requests.get(url, timeout=15, headers={"User-Agent": USER_AGENT})
         if r.status_code != 200:
             errors.append(f"Asset verification failed ({r.status_code}): {url}")
-    print("OK: Verified direct HTTP 200 for gi.yatta.moe/assets/UI/* and pack.skowt.cc without cookies/Referer")
+    print("OK: Verified direct HTTP 200 for Yatta UI, Reliquary, Lunaris beta & pack.skowt.cc assets")
 
     if errors:
         print("VERIFICATION FAILED:")

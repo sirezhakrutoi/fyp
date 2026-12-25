@@ -41,14 +41,19 @@ object LlmCopyFormatter {
         else -> CharacterCopyRule.LIMITED_5_SPLIT
     }
 
-    fun characterButtons(character: CharacterRecord, lang: String): List<CopyActionButton> {
-        return when (ruleFor(character)) {
+    fun characterButtons(
+        character: CharacterRecord,
+        lang: String,
+        displayNameOverride: String? = null,
+    ): List<CopyActionButton> {
+        val c = if (!displayNameOverride.isNullOrBlank()) character.copy(name = displayNameOverride) else character
+        return when (ruleFor(c)) {
             CharacterCopyRule.SINGLE_FULL_C6 -> listOf(
                 CopyActionButton(
                     id = "full_c6",
                     labelRu = "Скопировать весь кит (C6, 13 ур.)",
                     labelEn = "Copy Full Kit (C6, Lv.13)",
-                    content = formatCharacterSingleFullC6(character, lang),
+                    content = formatCharacterSingleFullC6(c, lang),
                 ),
             )
             CharacterCopyRule.TEMPER_THYSELF_SPLIT -> listOf(
@@ -56,13 +61,13 @@ object LlmCopyFormatter {
                     id = "kit_c1",
                     labelRu = "Базовый кит + C1 (10 ур.)",
                     labelEn = "Base Kit + C1 (Lv.10)",
-                    content = formatCharacterBaseKit(character, lang, includeC1 = true),
+                    content = formatCharacterBaseKit(c, lang, includeC1 = true),
                 ),
                 CopyActionButton(
                     id = "c2_c6",
                     labelRu = "Созвездия C2–C6 (13 ур.)",
                     labelEn = "Constellations C2–C6 (Lv.13)",
-                    content = formatCharacterConstellationsOnly(character, lang, startIndex = 2),
+                    content = formatCharacterConstellationsOnly(c, lang, startIndex = 2),
                 ),
             )
             CharacterCopyRule.LIMITED_5_SPLIT -> listOf(
@@ -70,13 +75,13 @@ object LlmCopyFormatter {
                     id = "kit_c0",
                     labelRu = "Базовый кит C0 (10 ур.)",
                     labelEn = "Base Kit C0 (Lv.10)",
-                    content = formatCharacterBaseKit(character, lang, includeC1 = false),
+                    content = formatCharacterBaseKit(c, lang, includeC1 = false),
                 ),
                 CopyActionButton(
                     id = "c1_c6",
                     labelRu = "Созвездия C1–C6 (13 ур.)",
                     labelEn = "Constellations C1–C6 (Lv.13)",
-                    content = formatCharacterConstellationsOnly(character, lang, startIndex = 1),
+                    content = formatCharacterConstellationsOnly(c, lang, startIndex = 1),
                 ),
             )
         }

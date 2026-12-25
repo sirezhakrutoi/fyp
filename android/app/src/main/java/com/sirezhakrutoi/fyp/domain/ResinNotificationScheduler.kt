@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.annotation.DrawableRes
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -17,6 +18,14 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.sirezhakrutoi.fyp.R
 import java.util.concurrent.TimeUnit
+
+/**
+ * Per-notification-type icon registry so future notification categories
+ * (e.g. parametric transformer, expeditions, daily reset) can define their own icons cleanly.
+ */
+enum class FypNotificationType(@DrawableRes val smallIconRes: Int) {
+    RESIN(R.drawable.ic_notif_resin),
+}
 
 /**
  * Schedules recalculated OneTimeWorkRequest alerts at 160 and 200 resin
@@ -39,6 +48,15 @@ object ResinNotificationScheduler {
             description = "Уведомления о достижении 160 и 200 Первородной смолы"
         }
         nm.createNotificationChannel(ch)
+    }
+
+    fun cancelAll(context: Context) {
+        val wm = WorkManager.getInstance(context)
+        wm.cancelUniqueWork(WORK_160)
+        wm.cancelUniqueWork(WORK_200)
+        val nm = NotificationManagerCompat.from(context)
+        nm.cancel(160)
+        nm.cancel(200)
     }
 
     fun reschedule(
@@ -107,7 +125,7 @@ class ResinAlertWorker(
         }
 
         val notif = NotificationCompat.Builder(applicationContext, ResinNotificationScheduler.CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_el_hydro)
+            .setSmallIcon(FypNotificationType.RESIN.smallIconRes)
             .setContentTitle(title)
             .setContentText(body)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)

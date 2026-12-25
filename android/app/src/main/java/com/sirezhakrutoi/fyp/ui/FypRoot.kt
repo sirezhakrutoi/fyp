@@ -143,19 +143,6 @@ fun FypRoot(vm: FypViewModel) {
             }
         }
 
-        // Fullscreen AppSample Map Overlay
-        AnimatedVisibility(
-            visible = showMap,
-            enter = fadeIn(tween(FypMotion.DurationFast, easing = FypMotion.Ease)),
-            exit = fadeOut(tween(FypMotion.DurationFast, easing = FypMotion.Ease)),
-        ) {
-            AppSampleMapScreen(
-                lang = settings.language,
-                browserMode = settings.linkBrowserMode,
-                onClose = { vm.openMap(false) },
-            )
-        }
-
         // Real 7-Element Loading Screen Overlay (ONLY on genuine seed unpack or GitHub dataset sync!)
         AnimatedVisibility(
             visible = loading.visible,
@@ -171,6 +158,13 @@ fun FypRoot(vm: FypViewModel) {
     }
 
     // Global Game Modals
+    if (showMap) {
+        AppSampleMapScreen(
+            lang = settings.language,
+            browserMode = settings.linkBrowserMode,
+            onClose = { vm.openMap(false) },
+        )
+    }
     if (showMenu) {
         FypMenuModal(vm = vm, onDismiss = { vm.setFypMenuVisible(false) })
     }

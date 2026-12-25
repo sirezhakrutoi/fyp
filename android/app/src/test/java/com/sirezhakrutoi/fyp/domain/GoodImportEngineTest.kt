@@ -22,7 +22,7 @@ class GoodImportEngineTest {
     )
 
     @Test
-    fun `parses materials, characters, weapons, and artifacts while reporting unmapped keys and missing Traveler`() {
+    fun `parses characters, weapons, and artifacts while intentionally ignoring materials and reporting missing Traveler`() {
         val goodJson = """
             {
               "format": "GOOD",
@@ -46,8 +46,9 @@ class GoodImportEngineTest {
         """.trimIndent()
 
         val outcome = GoodImportEngine.parse(goodJson, chars, weapons, mats).getOrThrow()
-        assertEquals(1, outcome.materials.size)
-        assertEquals(24, outcome.materials[0].count)
+        assertEquals(0, outcome.materials.size)
+        assertEquals(0, outcome.report.materialsImported)
+        assertTrue(outcome.report.unmappedMaterials.isEmpty())
         assertEquals(1, outcome.characters.size)
         assertEquals(9, outcome.characters[0].talentSkill)
         assertEquals(1, outcome.weapons.size)
@@ -55,8 +56,7 @@ class GoodImportEngineTest {
         assertEquals(1, outcome.artifacts.size)
         assertEquals("flower", outcome.artifacts[0].slotKey)
 
-        // Transparent unmapped report (never silently dropped)
-        assertEquals(listOf("MysteryFutureMaterial"), outcome.report.unmappedMaterials)
+        // Transparent unmapped report for characters/weapons
         assertEquals(listOf("UnknownNewHero"), outcome.report.unmappedCharacters)
         // Traveler missing -> triggers Traveler Setup Wizard automatically!
         assertTrue(outcome.report.travelerMissing)

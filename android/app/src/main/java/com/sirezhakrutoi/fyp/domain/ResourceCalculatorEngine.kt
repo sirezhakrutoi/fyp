@@ -38,8 +38,11 @@ data class CalculationResult(
     val alchemySteps: List<AlchemyStep>,
     val totalMora: Int,
     val missingMora: Int,
+    val totalExp: Long,
     val heroWitCount: Int,
     val missingHeroWit: Int,
+    val adventurerExpCount: Int,
+    val missingAdventurerExp: Int,
     val mysticOreCount: Int,
     val missingMysticOre: Int,
     val masterlessStellaFortuna: Int, // 0 for <=90, 1 for 95, 3 for 100
@@ -47,39 +50,99 @@ data class CalculationResult(
     val estimatedDays: Int,
 )
 
+data class PlannerSubtaskAlchemyInfo(
+    val materialId: String,
+    val ownedDirect: Int,
+    val craftedFromLower: Int,
+    val effectiveTotal: Int,
+    val target: Int,
+    val missingAfterAlchemy: Int,
+    val coveredWithAlchemy: Boolean,
+)
+
+data class PlannerGoalAlchemyReport(
+    val byMaterialId: Map<String, PlannerSubtaskAlchemyInfo>,
+    val steps: List<AlchemyStep>,
+    val allCoveredByAlchemy: Boolean,
+)
+
 /**
- * Pure-Kotlin resource calculator for Characters and Weapons:
- *  - Supports editing BOTH current and target levels (1..90) + explicit 90 / 95 / 100 target
- *    ("Блуждающая Удача" / Masterless Stella Fortuna: 95 -> 1x, 100 -> 3x).
+ * Pure-Kotlin resource calculator & 3:1 alchemy engine for Characters and Weapons:
+ *  - Supports ANY exact level 1..90 + explicit unascended / ascended boundaries (20/20+, 40/40+, 50/50+, 60/60+, 70/70+, 80/80+, 90).
+ *  - Official exact 90-level Genshin Character EXP curve with Hero's Wit (20,000 EXP) + Adventurer's Experience (5,000 EXP) breakdown.
+ *  - Explicit 90 / 95 / 100 cap target ("Блуждающая Удача" / Masterless Stella Fortuna: 95 -> 1x, 100 -> 3x).
  *  - Individual current/target levels (1..10) for all 3 character talents (auto/skill/burst).
- *  - Full 3:1 Alchemy cascade across craftFromId chains (gems, books, weapon mats, common drops)
- *    using owned inventory from GOOD + manual adjustments.
- *  - Estimates resin and farming days (180 resin/day) and generates ready-to-save Planner tasks.
+ *  - Full 3:1 Alchemy cascade across craftFromId chains used inside Planner goals.
  */
 object ResourceCalculatorEngine {
 
     const val MORA_ID = "202"
     const val HERO_WIT_ID = "104003"
+    const val ADVENTURER_EXP_ID = "104002"
     const val MYSTIC_ORE_ID = "104013"
     const val MASTERLESS_FORTUNA_ID = "masterless_stella_fortuna"
 
-    // Cumulative Hero's Wit (20,000 EXP each) approximations for level brackets 1..90
-    private fun characterExpBooksBetween(currentLevel: Int, targetLevel: Int): Int {
+    val ASCENSION_BOUNDARIES = setOf(20, 40, 50, 60, 70, 80)
+
+    /** Official cumulative Genshin Impact Character EXP for levels 1..90 (index = level - 1). */
+    val CHAR_EXP_CUMULATIVE = longArrayOf(
+        0L, 1000L, 2325L, 4025L, 6175L, 8800L, 11950L, 15675L, 20025L, 25025L,
+        30725L, 37175L, 44400L, 52450L, 61375L, 71200L, 81950L, 93675L, 106400L, 120175L,
+        135050L, 151850L, 169850L, 189100L, 209650L, 231525L, 254775L, 279425L, 305525L, 333100L,
+        362200L, 392850L, 425100L, 458975L, 494525L, 531775L, 570750L, 611500L, 654075L, 698500L,
+        744800L, 795425L, 848125L, 902900L, 959800L, 1018875L, 1080150L, 1143675L, 1209475L, 1277600L,
+        1348075L, 1424575L, 1503625L, 1585275L, 1669550L, 1756500L, 1846150L, 1938550L, 2033725L, 2131725L,
+        2232600L, 2341550L, 2453600L, 2568775L, 2687100L, 2808625L, 2933400L, 3061475L, 3192875L, 3327650L,
+        3465825L, 3614525L, 3766900L, 3922975L, 4082800L, 4246400L, 4413825L, 4585125L, 4760350L, 4939525L,
+        5122700L, 5338925L, 5581950L, 5855050L, 6161850L, 6506450L, 6893400L, 7327825L, 7815450L, 8362650L,
+    )
+
+    fun isAscensionBoundary(level: Int): Boolean = level in ASCENSION_BOUNDARIES
+
+    /** Exact ascension stage (0..6) for a given level and ascended flag at boundary levels. */
+    fun ascensionStageFor(level: Int, ascended: Boolean = false): Int {
+        val l = level.coerceIn(1, 90)
+        return when {
+            l < 20 -> 0
+            l == 20 -> if (ascended) 1 else 0
+            l < 40 -> 1
+            l == 40 -> if (ascended) 2 else 1
+            l < 50 -> 2
+            l == 50 -> if (ascended) 3 else 2
+            l < 60 -> 3
+            l == 60 -> if (ascended) 4 else 3
+            l < 70 -> 4
+            l == 70 -> if (ascended) 5 else 4
+            l < 80 -> 5
+            l == 80 -> if (ascended) 6 else 5
+            else -> 6
+        }
+    }
+
+    /** Derives whether a GOOD (level, ascension) pair is ascended at a boundary level. */
+    fun isAscendedAtBoundary(level: Int, ascension: Int): Boolean {
+        if (level !in ASCENSION_BOUNDARIES) return false
+        val minStageForLevel = ascensionStageFor(level, ascended = false)
+        return ascension > minStageForLevel
+    }
+
+    fun formatLevel(level: Int, ascended: Boolean): String =
+        if (ascended && level in ASCENSION_BOUNDARIES) "${level}+" else "$level"
+
+    /** Returns Triple(totalExp, heroWitCount, adventurerExpCount) between exact character levels 1..90. */
+    fun characterExpBreakdown(currentLevel: Int, targetLevel: Int): Triple<Long, Int, Int> {
         val c = currentLevel.coerceIn(1, 90)
         val t = targetLevel.coerceIn(c, 90)
-        if (t <= c) return 0
-        // Accurate piecewise EXP curve (total 1->90 = 8,362,650 EXP ~= 419 Hero's Wit)
-        fun cumExp(lvl: Int): Long = when {
-            lvl <= 20 -> ((lvl - 1) * 6322L)
-            lvl <= 40 -> 120_175L + ((lvl - 20) * 28_916L)
-            lvl <= 50 -> 698_500L + ((lvl - 40) * 57_910L)
-            lvl <= 60 -> 1_277_600L + ((lvl - 50) * 85_412L)
-            lvl <= 70 -> 2_131_725L + ((lvl - 60) * 119_592L)
-            lvl <= 80 -> 3_327_650L + ((lvl - 70) * 161_187L)
-            else -> 4_939_525L + ((lvl - 80) * 342_312L)
+        if (t <= c) return Triple(0L, 0, 0)
+        val neededExp = max(0L, CHAR_EXP_CUMULATIVE[t - 1] - CHAR_EXP_CUMULATIVE[c - 1])
+        var heroWits = (neededExp / 20_000L).toInt()
+        val remainder = neededExp % 20_000L
+        var advExp = if (remainder > 0L) ceil(remainder / 5_000.0).toInt() else 0
+        if (advExp >= 4) {
+            heroWits += advExp / 4
+            advExp %= 4
         }
-        val neededExp = max(0L, cumExp(t) - cumExp(c))
-        return ceil(neededExp / 20_000.0).toInt()
+        return Triple(neededExp, heroWits, advExp)
     }
 
     private fun weaponMysticOreBetween(rarity: Int, currentLevel: Int, targetLevel: Int): Int {
@@ -96,37 +159,34 @@ object ResourceCalculatorEngine {
         return ceil(totalOre90 * (fracT - fracC)).toInt().coerceAtLeast(1)
     }
 
-    private fun ascensionStageForLevel(level: Int): Int = when {
-        level <= 20 -> 0
-        level <= 40 -> 1
-        level <= 50 -> 2
-        level <= 60 -> 3
-        level <= 70 -> 4
-        level <= 80 -> 5
-        else -> 6
-    }
-
     fun calculateCharacter(
         character: CharacterRecord,
         currentLevel: Int,
         targetLevel: Int,
-        highCapTarget: Int, // 90, 95, or 100
-        currentTalents: Triple<Int, Int, Int>,
-        targetTalents: Triple<Int, Int, Int>,
-        inventory: Map<String, Int>,
+        highCapTarget: Int = 90, // 90, 95, or 100
+        currentTalents: Triple<Int, Int, Int> = Triple(1, 1, 1),
+        targetTalents: Triple<Int, Int, Int> = Triple(1, 10, 10),
+        inventory: Map<String, Int> = emptyMap(),
         materialsCatalog: Map<String, MaterialRecord>,
-        useInventory: Boolean,
-        lang: String,
+        useInventory: Boolean = false,
+        lang: String = "ru",
+        currentAscended: Boolean = false,
+        targetAscended: Boolean = false,
+        displayNameOverride: String? = null,
     ): CalculationResult {
         val curLvl = currentLevel.coerceIn(1, 90)
         val tgtLvl = targetLevel.coerceIn(curLvl, 90)
-        val curAsc = ascensionStageForLevel(curLvl)
-        val tgtAsc = ascensionStageForLevel(tgtLvl)
+        val effCurAsc = currentAscended && isAscensionBoundary(curLvl)
+        val effTgtAsc = if (tgtLvl == curLvl) (targetAscended || effCurAsc) && isAscensionBoundary(tgtLvl)
+        else targetAscended && isAscensionBoundary(tgtLvl)
+
+        val curAsc = ascensionStageFor(curLvl, effCurAsc)
+        val tgtAsc = maxOf(curAsc, ascensionStageFor(tgtLvl, effTgtAsc))
 
         val requiredMap = linkedMapOf<String, Int>()
         var mora = 0
 
-        // Ascension stages
+        // Ascension stages strictly between curAsc and tgtAsc
         for (stage in character.ascensionCosts) {
             if (stage.promoteLevel in (curAsc + 1)..tgtAsc) {
                 mora += stage.mora
@@ -136,9 +196,9 @@ object ResourceCalculatorEngine {
             }
         }
 
-        // Character EXP books + EXP Mora (4000 Mora per Hero's Wit)
-        val heroWits = characterExpBooksBetween(curLvl, tgtLvl)
-        mora += heroWits * 4000
+        // Exact Character EXP breakdown (Hero's Wit + Adventurer's Experience) & exact EXP Mora (1 Mora per 5 EXP)
+        val (neededExp, heroWits, advExps) = characterExpBreakdown(curLvl, tgtLvl)
+        mora += ((neededExp + 4L) / 5L).toInt()
 
         // Talent upgrades for all 3 combat talents individually
         val pairs = listOf(
@@ -157,7 +217,6 @@ object ResourceCalculatorEngine {
             }
         }
 
-        // Masterless Stella Fortuna ("Блуждающая Удача"): 95 -> 1x, 100 -> 3x
         val stellaFortuna = when (highCapTarget) {
             95 -> 1
             100 -> 3
@@ -171,15 +230,19 @@ object ResourceCalculatorEngine {
         val missingMora = max(0, mora - ownedMora)
         val ownedWits = effectiveInv[HERO_WIT_ID] ?: 0
         val missingWits = max(0, heroWits - ownedWits)
+        val ownedAdv = effectiveInv[ADVENTURER_EXP_ID] ?: 0
+        val missingAdv = max(0, advExps - ownedAdv)
 
-        val resin = estimateResin(needs, missingMora, missingWits)
+        val resin = estimateResin(needs, missingMora, missingWits, missingAdv)
         val days = ceil(resin / 180.0).toInt()
 
-        val capLabel = if (highCapTarget > 90) "$highCapTarget" else "$tgtLvl"
+        val curLabel = formatLevel(curLvl, effCurAsc)
+        val tgtLabel = if (highCapTarget > 90) "$highCapTarget" else formatLevel(tgtLvl, effTgtAsc)
+        val charName = displayNameOverride?.takeIf { it.isNotBlank() } ?: character.name
         val title = if (lang == "ru") {
-            "Прокачать ${character.name} ($curLvl→$capLabel, ${targetTalents.first}/${targetTalents.second}/${targetTalents.third})"
+            "Прокачать $charName ($curLabel→$tgtLabel, ${targetTalents.first}/${targetTalents.second}/${targetTalents.third})"
         } else {
-            "Build ${character.name} ($curLvl→$capLabel, ${targetTalents.first}/${targetTalents.second}/${targetTalents.third})"
+            "Build $charName ($curLabel→$tgtLabel, ${targetTalents.first}/${targetTalents.second}/${targetTalents.third})"
         }
 
         return CalculationResult(
@@ -188,8 +251,11 @@ object ResourceCalculatorEngine {
             alchemySteps = alchemySteps,
             totalMora = mora,
             missingMora = missingMora,
+            totalExp = neededExp,
             heroWitCount = heroWits,
             missingHeroWit = missingWits,
+            adventurerExpCount = advExps,
+            missingAdventurerExp = missingAdv,
             mysticOreCount = 0,
             missingMysticOre = 0,
             masterlessStellaFortuna = stellaFortuna,
@@ -202,15 +268,21 @@ object ResourceCalculatorEngine {
         weapon: WeaponRecord,
         currentLevel: Int,
         targetLevel: Int,
-        inventory: Map<String, Int>,
+        inventory: Map<String, Int> = emptyMap(),
         materialsCatalog: Map<String, MaterialRecord>,
-        useInventory: Boolean,
-        lang: String,
+        useInventory: Boolean = false,
+        lang: String = "ru",
+        currentAscended: Boolean = false,
+        targetAscended: Boolean = false,
     ): CalculationResult {
         val curLvl = currentLevel.coerceIn(1, 90)
         val tgtLvl = targetLevel.coerceIn(curLvl, 90)
-        val curAsc = ascensionStageForLevel(curLvl)
-        val tgtAsc = ascensionStageForLevel(tgtLvl)
+        val effCurAsc = currentAscended && isAscensionBoundary(curLvl)
+        val effTgtAsc = if (tgtLvl == curLvl) (targetAscended || effCurAsc) && isAscensionBoundary(tgtLvl)
+        else targetAscended && isAscensionBoundary(tgtLvl)
+
+        val curAsc = ascensionStageFor(curLvl, effCurAsc)
+        val tgtAsc = maxOf(curAsc, ascensionStageFor(tgtLvl, effTgtAsc))
 
         val requiredMap = linkedMapOf<String, Int>()
         var mora = 0
@@ -235,13 +307,15 @@ object ResourceCalculatorEngine {
         val ownedOres = effectiveInv[MYSTIC_ORE_ID] ?: 0
         val missingOres = max(0, mysticOres - ownedOres)
 
-        val resin = estimateResin(needs, missingMora, 0)
+        val resin = estimateResin(needs, missingMora, 0, 0)
         val days = ceil(resin / 180.0).toInt()
 
+        val curLabel = formatLevel(curLvl, effCurAsc)
+        val tgtLabel = formatLevel(tgtLvl, effTgtAsc)
         val title = if (lang == "ru") {
-            "Прокачать ${weapon.name} ($curLvl→$tgtLvl)"
+            "Прокачать ${weapon.name} ($curLabel→$tgtLabel)"
         } else {
-            "Upgrade ${weapon.name} ($curLvl→$tgtLvl)"
+            "Upgrade ${weapon.name} ($curLabel→$tgtLabel)"
         }
 
         return CalculationResult(
@@ -250,14 +324,83 @@ object ResourceCalculatorEngine {
             alchemySteps = alchemySteps,
             totalMora = mora,
             missingMora = missingMora,
+            totalExp = 0L,
             heroWitCount = 0,
             missingHeroWit = 0,
+            adventurerExpCount = 0,
+            missingAdventurerExp = 0,
             mysticOreCount = mysticOres,
             missingMysticOre = missingOres,
             masterlessStellaFortuna = 0,
             estimatedResin = resin,
             estimatedDays = days,
         )
+    }
+
+    /** Returns the full contiguous craftable chain (lowest rarity -> highest rarity) containing [materialId]. */
+    fun craftChainFor(materialId: String, catalog: Map<String, MaterialRecord>): List<MaterialRecord> {
+        val start = catalog[materialId] ?: return emptyList()
+        // Walk down to base tier
+        var base = start
+        var guard = 0
+        while (base.craftFromId != null && guard < 6) {
+            val prev = catalog[base.craftFromId] ?: break
+            base = prev
+            guard++
+        }
+        // Walk up collecting children
+        val chain = mutableListOf(base)
+        var cur = base
+        guard = 0
+        while (guard < 6) {
+            val next = catalog.values.firstOrNull { it.craftFromId == cur.id } ?: break
+            chain.add(next)
+            cur = next
+            guard++
+        }
+        return chain
+    }
+
+    /**
+     * Computes live 3:1 auto-alchemy across all material subtasks of a Planner goal.
+     * Uses real stock entered on each subtask (`subtask.current`, which may exceed `subtask.target`!)
+     * plus `extraStock` for any lower-tier material in a craft chain not directly required as a subtask.
+     */
+    fun resolvePlannerGoalAlchemy(
+        subtasks: List<PlannerSubtaskEntity>,
+        extraStock: Map<String, Int>,
+        catalog: Map<String, MaterialRecord>,
+        lang: String,
+    ): PlannerGoalAlchemyReport {
+        val required = linkedMapOf<String, Int>()
+        val subtaskStock = HashMap<String, Int>()
+        for (sub in subtasks) {
+            val mid = sub.materialId ?: continue
+            if (mid !in catalog) continue
+            required[mid] = (required[mid] ?: 0) + sub.target.coerceAtLeast(1)
+            val effectiveDirect = if (sub.done && sub.current < sub.target) sub.target else sub.current.coerceAtLeast(0)
+            subtaskStock[mid] = maxOf(subtaskStock[mid] ?: 0, effectiveDirect)
+        }
+        val stock = HashMap<String, Int>(extraStock)
+        stock.putAll(subtaskStock)
+        if (required.isEmpty()) {
+            return PlannerGoalAlchemyReport(emptyMap(), emptyList(), allCoveredByAlchemy = false)
+        }
+        val (needs, steps) = resolveNeedsWithAlchemy(required, stock, catalog, lang)
+        val map = needs.associate { n ->
+            val covered = n.missingAfterAlchemy == 0 && n.craftedFromLower > 0
+            n.materialId to PlannerSubtaskAlchemyInfo(
+                materialId = n.materialId,
+                ownedDirect = n.ownedDirect,
+                craftedFromLower = n.craftedFromLower,
+                effectiveTotal = n.ownedDirect + n.craftedFromLower,
+                target = n.requiredTotal,
+                missingAfterAlchemy = n.missingAfterAlchemy,
+                coveredWithAlchemy = covered,
+            )
+        }
+        val allCovered = needs.isNotEmpty() && needs.all { it.missingAfterAlchemy == 0 }
+        return PlannerGoalAlchemyReport(map, steps, allCovered)
     }
 
     /**
@@ -271,7 +414,6 @@ object ResourceCalculatorEngine {
         catalog: Map<String, MaterialRecord>,
         lang: String,
     ): Pair<List<CalculatorMaterialNeed>, List<AlchemyStep>> {
-        // Track mutable surplus pool for every material in catalog chains touched by `required`
         val touchedIds = linkedSetOf<String>()
         for (mid in required.keys) {
             var cur: String? = mid
@@ -283,7 +425,6 @@ object ResourceCalculatorEngine {
             }
         }
 
-        // Order from lowest rarity to highest rarity so 3:1 crafting cascades cleanly upward!
         val orderedIds = touchedIds.sortedBy { catalog[it]?.rarity ?: 0 }
         val pool = HashMap<String, Int>()
         val directOwned = HashMap<String, Int>()
@@ -296,7 +437,6 @@ object ResourceCalculatorEngine {
             pool[id] = own
         }
 
-        // First reserve direct requirements for lower tiers before allowing surplus to craft upward
         val remainingNeed = HashMap<String, Int>()
         for (id in orderedIds) {
             val req = required[id] ?: 0
@@ -306,15 +446,12 @@ object ResourceCalculatorEngine {
             remainingNeed[id] = req - used
         }
 
-        // Now cascade 3:1 alchemy bottom-up: surplus of craftFromId crafts into parent tier!
-        // Because we iterate low -> high rarity, crafting intermediate tier can even feed the tier above it.
         for (id in orderedIds) {
             val mat = catalog[id] ?: continue
             val lowerId = mat.craftFromId ?: continue
             val lowerSurplus = pool[lowerId] ?: 0
             if (lowerSurplus < 3) continue
 
-            // How many of `id` do we need directly OR could cascade upward to higher tiers that need it?
             val needHere = remainingNeed[id] ?: 0
             val needAbove = computeUpwardNeed(id, remainingNeed, catalog)
             val totalDemand = needHere + needAbove
@@ -383,17 +520,15 @@ object ResourceCalculatorEngine {
         needs: List<CalculatorMaterialNeed>,
         missingMora: Int,
         missingHeroWits: Int,
+        missingAdvExp: Int,
     ): Int {
         var resin = 0.0
-        // World boss drops: ~2.55 drops per 40 resin
         val bossMissing = needs.filter { it.category == "boss" }.sumOf { it.missingAfterAlchemy }
         if (bossMissing > 0) resin += ceil(bossMissing / 2.55) * 40.0
 
-        // Weekly boss drops: ~2.4 drops per 30 resin (or 60 after 3)
         val weeklyMissing = needs.filter { it.category == "weekly" }.sumOf { it.missingAfterAlchemy }
         if (weeklyMissing > 0) resin += ceil(weeklyMissing / 2.4) * 30.0
 
-        // Talent books: 20 resin averages ~2.2 green + ~1.97 blue + ~0.23 purple ~= 0.99 purple equiv
         val bookPurpleEquiv = needs.filter { it.category == "book" }.sumOf {
             when (it.rarity) {
                 4 -> it.missingAfterAlchemy.toDouble()
@@ -403,7 +538,6 @@ object ResourceCalculatorEngine {
         }
         if (bookPurpleEquiv > 0) resin += ceil(bookPurpleEquiv / 0.99) * 20.0
 
-        // Weapon domain mats: 20 resin averages ~0.68 gold equiv
         val weapGoldEquiv = needs.filter { it.category == "weapon" }.sumOf {
             when (it.rarity) {
                 5 -> it.missingAfterAlchemy.toDouble()
@@ -414,14 +548,14 @@ object ResourceCalculatorEngine {
         }
         if (weapGoldEquiv > 0) resin += ceil(weapGoldEquiv / 0.68) * 20.0
 
-        // Ley lines: 20 resin = 60,000 Mora or ~6.1 Hero's Wit equiv
         if (missingMora > 0) resin += ceil(missingMora / 60_000.0) * 20.0
-        if (missingHeroWits > 0) resin += ceil(missingHeroWits / 6.1) * 20.0
+        val witEquiv = missingHeroWits + missingAdvExp * 0.25
+        if (witEquiv > 0.0) resin += ceil(witEquiv / 6.1) * 20.0
 
         return resin.toInt()
     }
 
-    /** Creates a PlannerTask + concrete subtasks from a CalculationResult. */
+    /** Creates a PlannerTask + concrete subtasks from a CalculationResult (NO duplicate resin line in notes!). */
     fun toPlannerGoal(
         result: CalculationResult,
         category: String,
@@ -429,26 +563,35 @@ object ResourceCalculatorEngine {
         weaponId: String?,
         sortOrder: Int,
         lang: String,
+        priority: String = "P1",
+        artifactSetIds: List<String> = emptyList(),
+        extraNotes: String = "",
+        goalMetaJson: String = "",
+        existingTaskId: String? = null,
     ): Pair<PlannerTaskEntity, List<PlannerSubtaskEntity>> {
-        val taskId = UUID.randomUUID().toString()
-        val notes = if (lang == "ru") {
-            "Оценка смолы: ~${result.estimatedResin} (~${result.estimatedDays} дн.)" +
-                if (result.masterlessStellaFortuna > 0) " • Блуждающая Удача ×${result.masterlessStellaFortuna}" else ""
-        } else {
-            "Est. resin: ~${result.estimatedResin} (~${result.estimatedDays}d)" +
-                if (result.masterlessStellaFortuna > 0) " • Masterless Stella Fortuna ×${result.masterlessStellaFortuna}" else ""
+        val taskId = existingTaskId ?: UUID.randomUUID().toString()
+        val notesParts = mutableListOf<String>()
+        if (result.masterlessStellaFortuna > 0) {
+            notesParts.add(
+                if (lang == "ru") "Блуждающая Удача ×${result.masterlessStellaFortuna}"
+                else "Masterless Stella Fortuna ×${result.masterlessStellaFortuna}",
+            )
         }
+        if (extraNotes.isNotBlank()) notesParts.add(extraNotes.trim())
 
         val task = PlannerTaskEntity(
             id = taskId,
             title = result.title,
-            notes = notes,
-            priority = "P1",
+            notes = notesParts.joinToString(" · "),
+            priority = priority,
             category = category,
             sortOrder = sortOrder,
             completed = false,
             characterId = characterId,
             weaponId = weaponId,
+            artifactSetId = artifactSetIds.firstOrNull(),
+            artifactSetIdsCsv = artifactSetIds.distinct().joinToString(","),
+            goalMetaJson = goalMetaJson,
             estimatedResin = result.estimatedResin,
         )
 
@@ -456,15 +599,14 @@ object ResourceCalculatorEngine {
         var idx = 0
         for (m in result.materials) {
             if (m.requiredTotal <= 0) continue
-            val currentHave = (m.requiredTotal - m.missingAfterAlchemy).coerceIn(0, m.requiredTotal)
             subtasks.add(
                 PlannerSubtaskEntity(
                     id = UUID.randomUUID().toString(),
                     taskId = taskId,
                     title = m.name,
-                    current = currentHave,
+                    current = 0,
                     target = m.requiredTotal,
-                    done = m.missingAfterAlchemy == 0,
+                    done = false,
                     materialId = m.materialId,
                     dungeonDaysCsv = m.days.joinToString(","),
                     sortOrder = idx++,
@@ -472,30 +614,42 @@ object ResourceCalculatorEngine {
             )
         }
         if (result.heroWitCount > 0) {
-            val have = (result.heroWitCount - result.missingHeroWit).coerceAtLeast(0)
             subtasks.add(
                 PlannerSubtaskEntity(
                     id = UUID.randomUUID().toString(),
                     taskId = taskId,
                     title = if (lang == "ru") "Опыт героя" else "Hero's Wit",
-                    current = have,
+                    current = 0,
                     target = result.heroWitCount,
-                    done = result.missingHeroWit == 0,
+                    done = false,
                     materialId = HERO_WIT_ID,
                     sortOrder = idx++,
                 ),
             )
         }
+        if (result.adventurerExpCount > 0) {
+            subtasks.add(
+                PlannerSubtaskEntity(
+                    id = UUID.randomUUID().toString(),
+                    taskId = taskId,
+                    title = if (lang == "ru") "Опыт искателя приключений" else "Adventurer's Experience",
+                    current = 0,
+                    target = result.adventurerExpCount,
+                    done = false,
+                    materialId = ADVENTURER_EXP_ID,
+                    sortOrder = idx++,
+                ),
+            )
+        }
         if (result.mysticOreCount > 0) {
-            val have = (result.mysticOreCount - result.missingMysticOre).coerceAtLeast(0)
             subtasks.add(
                 PlannerSubtaskEntity(
                     id = UUID.randomUUID().toString(),
                     taskId = taskId,
                     title = if (lang == "ru") "Волшебная руда усиления" else "Mystic Enhancement Ore",
-                    current = have,
+                    current = 0,
                     target = result.mysticOreCount,
-                    done = result.missingMysticOre == 0,
+                    done = false,
                     materialId = MYSTIC_ORE_ID,
                     sortOrder = idx++,
                 ),

@@ -1,6 +1,6 @@
 [
   {
-    "name": "Character build + weekly content (RU)",
+    "name": "Character build with attached weapon & artifact set (RU)",
     "plan": {
       "format": "fyp-plan-v1",
       "exportedAt": "2026-12-24T12:00:00Z",
@@ -8,12 +8,21 @@
         {
           "id": "clorinde-90-1-10-10",
           "title": "Прокачать Клоринду до 90 ур. (1/10/10)",
-          "notes": "Данж талантов Справедливости: Вт / Пт / Вс. Сет: Фрагмент гармонической фантазии.",
+          "notes": "Цель по статам: КШ 75%+, КУ 190%+, ВЭ 110%.",
           "priority": "P1",
           "category": "characters",
           "sortOrder": 0,
           "completed": false,
           "characterId": "10000098",
+          "characterName": "Клоринда",
+          "weaponName": "Отпущение грехов",
+          "artifactSetNames": ["Фрагмент гармонической фантазии"],
+          "currentLevel": 70,
+          "targetLevel": 90,
+          "currentAscended": true,
+          "targetAscended": false,
+          "currentTalents": [1, 8, 8],
+          "targetTalents": [1, 10, 10],
           "estimatedResin": 1420,
           "subtasks": [
             {
@@ -39,7 +48,7 @@
               "materialId": "101237"
             },
             {
-              "title": "Вечный янтарь (Апеп)",
+              "title": "Вечный янтарь",
               "current": 6,
               "target": 12,
               "done": false,
@@ -51,7 +60,7 @@
           "id": "abyss-reset-cycle",
           "title": "Закрыть Витую Бездну 12 этаж на 36★",
           "priority": "P2",
-          "category": "content",
+          "category": "personal",
           "sortOrder": 1,
           "completed": false,
           "subtasks": [
@@ -73,18 +82,28 @@
     }
   },
   {
-    "name": "Mixed Genshin + personal tasks (RU/EN)",
+    "name": "Auto-calculated build + standalone artifacts + personal note",
     "plan": {
       "format": "fyp-plan-v1",
       "tasks": [
         {
-          "title": "Дофармить сет «Охотник Сумеречного двора» для Нёвиллета",
+          "title": "Собрать Сандроне (80+ → 90, 1/10/10)",
+          "priority": "P1",
+          "category": "characters",
+          "characterName": "Sandrone",
+          "artifactSetNames": ["Disenchantment in Deep Shadow"],
+          "currentLevel": 80,
+          "currentAscended": true,
+          "targetLevel": 90,
+          "currentTalents": [1, 8, 8],
+          "targetTalents": [1, 10, 10]
+        },
+        {
+          "title": "Дофармить сет «Охотник Сумеречного двора»",
           "notes": "Цель: HP% часы, Гидро/HP кубок, Крит. урон корона, ВЭ 120%+",
           "priority": "P2",
           "category": "artifacts",
-          "sortOrder": 0,
-          "completed": false,
-          "characterId": "10000087",
+          "artifactSetNames": ["Охотник Сумеречного двора"],
           "estimatedResin": 800,
           "subtasks": [
             {
@@ -99,8 +118,6 @@
           "title": "Оплатить интернет и разобрать почту",
           "priority": "P3",
           "category": "personal",
-          "sortOrder": 1,
-          "completed": false,
           "subtasks": [
             {
               "title": "Оплатить домашний интернет",

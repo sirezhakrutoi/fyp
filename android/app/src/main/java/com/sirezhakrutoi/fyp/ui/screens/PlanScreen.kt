@@ -5,9 +5,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CheckCircleOutline
@@ -85,9 +88,11 @@ import coil3.compose.AsyncImage
 import com.sirezhakrutoi.fyp.data.local.AccountCharacterEntity
 import com.sirezhakrutoi.fyp.data.local.PlannerSubtaskEntity
 import com.sirezhakrutoi.fyp.data.local.PlannerTaskWithSubtasks
+import com.sirezhakrutoi.fyp.data.local.TravelerProfileEntity
 import com.sirezhakrutoi.fyp.data.model.LoadedDataset
 import com.sirezhakrutoi.fyp.data.model.MaterialRecord
 import com.sirezhakrutoi.fyp.domain.ExternalLinksHelper
+import com.sirezhakrutoi.fyp.domain.PlannerSubtaskAlchemyInfo
 import com.sirezhakrutoi.fyp.domain.ResinCalculator
 import com.sirezhakrutoi.fyp.domain.ResourceCalculatorEngine
 import com.sirezhakrutoi.fyp.domain.TodayDungeonResolver
@@ -106,6 +111,14 @@ import kotlin.math.ceil
 
 private enum class SubtaskBlock { ASCENSION, TALENTS, WEAPON, OTHER }
 
+private val LEGACY_RESIN_NOTE_RE = Regex(
+    "^(?:Оценка смолы|Est\\.\\s*resin):\\s*~?\\d+\\s*(?:\\(~?\\d+\\s*(?:дн\\.|d)\\))?\\s*(?:[•·]\\s*)?",
+    RegexOption.IGNORE_CASE,
+)
+
+private fun cleanLegacyResinNote(raw: String): String =
+    raw.trim().replace(LEGACY_RESIN_NOTE_RE, "").trim()
+
 @Composable
 fun PlanScreen(vm: FypViewModel) {
     val context = LocalContext.current
@@ -113,6 +126,8 @@ fun PlanScreen(vm: FypViewModel) {
     val tasks by vm.tasks.collectAsState()
     val dataset by vm.dataset.collectAsState()
     val accChars by vm.accountCharacters.collectAsState()
+    val traveler by vm.travelerProfile.collectAsState()
+    val extraStock by vm.inventoryMaterials.collectAsState()
     val lang = settings.language
     val ru = lang == "ru"
 
@@ -128,7 +143,7 @@ fun PlanScreen(vm: FypViewModel) {
         ResinCalculator.compute(settings.resinAmount, settings.resinUpdatedAtMs, nowMs)
     }
 
-    // All 6 category filters (Все / Персонажи / Оружие / Артефакты / Контент / Личное)
+    // 5 clean category filters: Все / Персонажи / Оружие / Артефакты / Заметки (no "Контент"!)
     var selectedCategory by remember { mutableStateOf("all") }
     var dungeonsExpanded by remember { mutableStateOf(true) }
     val expandedTaskIds = remember { mutableStateMapOf<String, Boolean>() }
@@ -139,7 +154,7 @@ fun PlanScreen(vm: FypViewModel) {
     var showCreateTask by remember { mutableStateOf(false) }
     var showPlanImportDialog by remember { mutableStateOf(false) }
     var pendingCompleteSubtask by remember { mutableStateOf<PlannerSubtaskEntity?>(null) }
-    var editingCountSubtask by remember { mutableStateOf<PlannerSubtaskEntity?>(null) }
+    var editingCountContext by remember { mutableStateOf<Pair<PlannerTaskWithSubtasks, PlannerSubtaskEntity>?>(null) }
 
     // File pickers for JSON import / export
     val importPlanFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -164,16 +179,21 @@ fun PlanScreen(vm: FypViewModel) {
     val todayDungeons = remember(tasks, dataset.dungeons, dataset.materials, settings.server, lang) {
         TodayDungeonResolver.resolveTodayItems(tasks, dataset.dungeons, dataset.materials, settings.server, lang)
     }
-    val serverDay = remember(settings.server) { TodayDungeonResolver.currentServerDayOfWeek(settings.server) }
+    val serverDay = remember(settings.server, nowMs) { TodayDungeonResolver.currentServerDayOfWeek(settings.server) }
+    val localResetClock = remember(settings.server, nowMs) { TodayDungeonResolver.localResetClockText(settings.server) }
 
     val filteredTasks = remember(tasks, selectedCategory) {
-        if (selectedCategory == "all") tasks else tasks.filter { it.task.category == selectedCategory }
+        when (selectedCategory) {
+            "all" -> tasks
+            "personal" -> tasks.filter { it.task.category == "personal" || it.task.category == "content" }
+            else -> tasks.filter { it.task.category == selectedCategory }
+        }
     }
 
     val accCharsById = remember(accChars) { accChars.associateBy { it.characterId } }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // TopBar: План (ИНП · EU) + Map + HoYoLAB + Menu + explicit "+" manual creation
+        // TopBar: План (ИНП · EU) + Map + HoYoLAB + Menu + explicit "+" button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -187,8 +207,8 @@ fun PlanScreen(vm: FypViewModel) {
                     color = FypColors.TextPrimary,
                 )
                 Text(
-                    text = "${if (ru) "ИНП" else "FYP"} · ${settings.server}",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "${if (ru) "ИНП" else "FYP"} · ${settings.server} · ${if (ru) "сброс" else "reset"} $localResetClock",
+                    style = MaterialTheme.typography.bodySmall.tnum(),
                     color = FypColors.TextSecondary,
                 )
             }
@@ -291,7 +311,7 @@ fun PlanScreen(vm: FypViewModel) {
                 }
             }
 
-            // Collapsible "Сегодня в данжах" block
+            // Collapsible "Сегодня в данжах" block (clean, no verbose domain prefixes!)
             item {
                 val visibleItems = if (settings.hideCompletedDungeons) todayDungeons.filter { !it.completed } else todayDungeons
                 val remainingCount = todayDungeons.count { !it.completed }
@@ -397,15 +417,14 @@ fun PlanScreen(vm: FypViewModel) {
                 }
             }
 
-            // 6 Category Filters + JSON Import/Export row
+            // 5 Clean Category Filters: Все / Персонажи / Оружие / Артефакты / Заметки (no "Контент"!)
             item {
                 val categories = listOf(
                     "all" to (if (ru) "Все" else "All"),
                     "characters" to (if (ru) "Персонажи" else "Characters"),
                     "weapons" to (if (ru) "Оружие" else "Weapons"),
                     "artifacts" to (if (ru) "Артефакты" else "Artifacts"),
-                    "content" to (if (ru) "Контент" else "Content"),
-                    "personal" to (if (ru) "Личное" else "Personal"),
+                    "personal" to (if (ru) "Заметки" else "Notes"),
                 )
                 Row(
                     modifier = Modifier
@@ -472,14 +491,14 @@ fun PlanScreen(vm: FypViewModel) {
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = if (ru) "Нажмите «+» сверху, добавьте сборку из вкладки «Расчёт» или импортируйте JSON-план от нейросети."
-                            else "Tap '+' above, add a build from Calculator, or import an AI-generated JSON plan.",
+                            text = if (ru) "Нажмите «+» сверху, чтобы создать игровую цель или заметку, добавьте сборку из «Расчёта» или импортируйте JSON-план."
+                            else "Tap '+' above to create a game goal or note, add a build from Calculator, or import a JSON plan.",
                             style = MaterialTheme.typography.bodySmall,
                             color = FypColors.TextSecondary,
                         )
                         Spacer(Modifier.height(10.dp))
                         FypParchmentButton(
-                            text = if (ru) "Создать цель вручную" else "Create Goal",
+                            text = if (ru) "Создать цель" else "Create Goal",
                             icon = Icons.Rounded.Add,
                             onClick = { showCreateTask = true },
                             modifier = Modifier.fillMaxWidth(),
@@ -488,18 +507,22 @@ fun PlanScreen(vm: FypViewModel) {
                 }
             }
 
-            // Goal cards: Rich dark Training-Guide card for Character/Weapon builds, clean compact card for Personal/Content tasks
+            // Unified visual game cards for ALL Character / Weapon / Artifact goals (manual, Calculator, OR JSON-imported!)
             itemsIndexed(filteredTasks, key = { _, tws -> tws.task.id }) { index, tws ->
                 val isExpanded = expandedTaskIds[tws.task.id] ?: (index == 0)
                 val isGameBuildCard = tws.task.characterId != null ||
                     tws.task.weaponId != null ||
+                    tws.task.artifactSetIds().isNotEmpty() ||
+                    tws.task.category in setOf("characters", "weapons", "artifacts") ||
                     tws.subtasks.any { it.materialId != null }
 
                 if (isGameBuildCard) {
                     TrainingGuideGoalCard(
                         item = tws,
                         dataset = dataset,
+                        traveler = traveler,
                         accCharsById = accCharsById,
+                        extraStock = extraStock,
                         serverDay = serverDay,
                         lang = lang,
                         expanded = isExpanded,
@@ -520,7 +543,7 @@ fun PlanScreen(vm: FypViewModel) {
                                 vm.toggleSubtaskDone(sub, markDone = true)
                             }
                         },
-                        onSubtaskCountClick = { sub -> editingCountSubtask = sub },
+                        onSubtaskCountClick = { sub -> editingCountContext = tws to sub },
                     )
                 } else {
                     CompactManualGoalCard(
@@ -544,7 +567,7 @@ fun PlanScreen(vm: FypViewModel) {
                                 vm.toggleSubtaskDone(sub, markDone = true)
                             }
                         },
-                        onSubtaskCountClick = { sub -> editingCountSubtask = sub },
+                        onSubtaskCountClick = { sub -> editingCountContext = tws to sub },
                     )
                 }
             }
@@ -553,17 +576,21 @@ fun PlanScreen(vm: FypViewModel) {
         }
     }
 
-    // Create / Edit Goal Modal
+    // Create / Edit Goal Modal (2 clear modes: Game Goal from DB vs Manual Note)
     if (showCreateTask || editingTask != null) {
         PlanTaskEditorModal(
             existing = editingTask,
+            dataset = dataset,
+            traveler = traveler,
+            accountCharacters = accChars,
+            showBeta = settings.showBeta,
             lang = lang,
             onDismiss = {
                 showCreateTask = false
                 editingTask = null
             },
-            onSave = { title, notes, prio, cat, subs ->
-                vm.saveTask(editingTask?.task?.id, title, notes, prio, cat, subs)
+            onSave = { draft ->
+                vm.saveGoalDraft(draft)
                 showCreateTask = false
                 editingTask = null
             },
@@ -588,7 +615,8 @@ fun PlanScreen(vm: FypViewModel) {
                 FypOutlinedButton(
                     text = if (ru) "Ввести число" else "Edit Count",
                     onClick = {
-                        editingCountSubtask = sub
+                        val ownerTask = tasks.firstOrNull { it.task.id == sub.taskId }
+                        if (ownerTask != null) editingCountContext = ownerTask to sub
                         pendingCompleteSubtask = null
                     },
                     modifier = Modifier.weight(1f),
@@ -606,52 +634,181 @@ fun PlanScreen(vm: FypViewModel) {
         }
     }
 
-    // Quick numeric progress editor on subtask tap
-    editingCountSubtask?.let { sub ->
-        var valueStr by remember(sub.id) { mutableStateOf(sub.current.toString()) }
-        FypGameModal(
-            title = sub.title,
-            subtitle = if (ru) "Цель: ${sub.target}" else "Target: ${sub.target}",
-            onDismiss = { editingCountSubtask = null },
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                FypOutlinedButton("-1", onClick = {
-                    val v = ((valueStr.toIntOrNull() ?: 0) - 1).coerceAtLeast(0)
-                    valueStr = v.toString()
-                })
-                OutlinedTextField(
-                    value = valueStr,
-                    onValueChange = { valueStr = it.filter { ch -> ch.isDigit() } },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = FypColors.Surface,
-                        unfocusedContainerColor = FypColors.Surface,
-                        focusedBorderColor = FypColors.Gold,
-                        unfocusedBorderColor = FypColors.BorderFrame,
-                        focusedTextColor = FypColors.TextPrimary,
-                        unfocusedTextColor = FypColors.TextPrimary,
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-                FypOutlinedButton("+1", onClick = {
-                    val v = ((valueStr.toIntOrNull() ?: 0) + 1).coerceAtMost(sub.target)
-                    valueStr = v.toString()
-                })
+    // Material Stock + Live 3:1 Auto-Alchemy Modal (for craftable chains) OR simple numeric editor
+    editingCountContext?.let { (ownerTask, sub) ->
+        val craftChain = remember(sub.materialId, dataset.materials) {
+            sub.materialId?.let { ResourceCalculatorEngine.craftChainFor(it, dataset.materials) }.orEmpty()
+        }
+        if (craftChain.size >= 2) {
+            val subsByMat = remember(ownerTask.subtasks) {
+                ownerTask.subtasks.filter { !it.materialId.isNullOrBlank() }.associateBy { it.materialId!! }
             }
-            Spacer(Modifier.height(12.dp))
-            FypParchmentButton(
-                text = if (ru) "Сохранить" else "Save",
-                onClick = {
-                    vm.updateSubtaskCount(sub, valueStr.toIntOrNull() ?: 0)
-                    editingCountSubtask = null
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            val tierInputs = remember(sub.id, ownerTask.task.id) {
+                mutableStateMapOf<String, String>().apply {
+                    craftChain.forEach { m ->
+                        val initial = subsByMat[m.id]?.current ?: extraStock[m.id] ?: 0
+                        put(m.id, initial.toString())
+                    }
+                }
+            }
+            // Live 3:1 alchemy preview as user types real account stock across tiers!
+            val liveReq = remember(craftChain, subsByMat) {
+                craftChain.associate { m -> m.id to (subsByMat[m.id]?.target ?: 0) }.filterValues { it > 0 }
+            }
+            val liveStock = craftChain.associate { m -> m.id to (tierInputs[m.id]?.toIntOrNull() ?: 0) }
+            val (liveNeeds, liveSteps) = ResourceCalculatorEngine.resolveNeedsWithAlchemy(liveReq, liveStock, dataset.materials, lang)
+            val allCovered = liveNeeds.isNotEmpty() && liveNeeds.all { it.missingAfterAlchemy == 0 }
+
+            FypGameModal(
+                title = if (ru) "Остатки и алхимия 3:1" else "Stock & 3:1 Alchemy",
+                subtitle = if (ru) "Укажите реальные остатки каждого грейда на аккаунте" else "Enter your real account stock for each tier",
+                onDismiss = { editingCountContext = null },
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    craftChain.forEach { mat ->
+                        val needEntry = liveNeeds.firstOrNull { it.materialId == mat.id }
+                        val reqQty = subsByMat[mat.id]?.target ?: 0
+                        val valStr = tierInputs[mat.id] ?: "0"
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(FypColors.Surface)
+                                .border(1.dp, FypColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                .padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RarityPortrait(mat.iconUrl, mat.rarity, mat.localizedName(lang), size = 38.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = mat.localizedName(lang),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = FypColors.TextPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val statusLine = buildString {
+                                    if (reqQty > 0) {
+                                        append(if (ru) "Нужно: $reqQty" else "Need: $reqQty")
+                                        if (needEntry != null && needEntry.craftedFromLower > 0) {
+                                            append(if (ru) " (+${needEntry.craftedFromLower} алх.)" else " (+${needEntry.craftedFromLower} craft)")
+                                        }
+                                    } else {
+                                        append(if (ru) "Для перекрафта 3:1" else "For 3:1 crafting")
+                                    }
+                                }
+                                Text(
+                                    text = statusLine,
+                                    style = MaterialTheme.typography.labelSmall.tnum(),
+                                    color = if (needEntry != null && needEntry.missingAfterAlchemy == 0) FypColors.SemOk else FypColors.Gold,
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            OutlinedTextField(
+                                value = valStr,
+                                onValueChange = { v -> tierInputs[mat.id] = v.filter { ch -> ch.isDigit() }.take(5) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = FypColors.SurfaceRaised,
+                                    unfocusedContainerColor = FypColors.SurfaceRaised,
+                                    focusedBorderColor = FypColors.Gold,
+                                    unfocusedBorderColor = FypColors.BorderFrame,
+                                    focusedTextColor = FypColors.TextPrimary,
+                                    unfocusedTextColor = FypColors.TextPrimary,
+                                ),
+                                modifier = Modifier.width(80.dp),
+                            )
+                        }
+                    }
+
+                    // Live alchemy result summary
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (allCovered) FypColors.SemOk.copy(alpha = 0.14f) else FypColors.SurfaceRaised)
+                            .border(1.dp, if (allCovered) FypColors.SemOk.copy(alpha = 0.6f) else FypColors.BorderSubtle, RoundedCornerShape(8.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = if (allCovered) {
+                                if (ru) "Хватает с учётом алхимии 3:1" else "Enough after 3:1 alchemy"
+                            } else {
+                                val missingDesc = liveNeeds.filter { it.missingAfterAlchemy > 0 }
+                                    .joinToString(", ") { "${it.name}: −${it.missingAfterAlchemy}" }
+                                if (ru) "Осталось дофармить: $missingDesc" else "Still missing: $missingDesc"
+                            },
+                            style = MaterialTheme.typography.labelMedium.tnum().copy(fontWeight = FontWeight.SemiBold),
+                            color = if (allCovered) FypColors.SemOk else FypColors.Gold,
+                        )
+                        liveSteps.forEach { st ->
+                            Text(
+                                text = "${st.consumedLower}× ${st.fromName} → ${st.craftCount}× ${st.toName}",
+                                style = MaterialTheme.typography.labelSmall.tnum(),
+                                color = FypColors.ElAnemo,
+                            )
+                        }
+                    }
+
+                    FypParchmentButton(
+                        text = if (ru) "Сохранить остатки" else "Save Stock",
+                        onClick = {
+                            vm.updatePlannerChainStock(ownerTask, liveStock)
+                            editingCountContext = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        } else {
+            var valueStr by remember(sub.id) { mutableStateOf(sub.current.toString()) }
+            FypGameModal(
+                title = sub.title,
+                subtitle = if (ru) "Цель: ${sub.target}" else "Target: ${sub.target}",
+                onDismiss = { editingCountContext = null },
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    FypOutlinedButton("-1", onClick = {
+                        val v = ((valueStr.toIntOrNull() ?: 0) - 1).coerceAtLeast(0)
+                        valueStr = v.toString()
+                    })
+                    OutlinedTextField(
+                        value = valueStr,
+                        onValueChange = { valueStr = it.filter { ch -> ch.isDigit() } },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = FypColors.Surface,
+                            unfocusedContainerColor = FypColors.Surface,
+                            focusedBorderColor = FypColors.Gold,
+                            unfocusedBorderColor = FypColors.BorderFrame,
+                            focusedTextColor = FypColors.TextPrimary,
+                            unfocusedTextColor = FypColors.TextPrimary,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    FypOutlinedButton("+1", onClick = {
+                        val v = (valueStr.toIntOrNull() ?: 0) + 1
+                        valueStr = v.toString()
+                    })
+                }
+                Spacer(Modifier.height(12.dp))
+                FypParchmentButton(
+                    text = if (ru) "Сохранить" else "Save",
+                    onClick = {
+                        vm.updateSubtaskCount(sub, valueStr.toIntOrNull() ?: 0)
+                        editingCountContext = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 
@@ -775,16 +932,22 @@ private fun classifySubtaskBlock(sub: PlannerSubtaskEntity, mat: MaterialRecord?
 }
 
 /**
- * Dark-theme Training Guide card for Character & Weapon build goals:
- *  - Portrait with element badge & level tag, target levels/talents, resin estimate, and visual green progress bar
- *  - Structured collapsible blocks (Уровень/Возвышение, Таланты, Оружие, Прочее) with done-status indicators
- *  - Rich material tiles showing real Yatta icon, `have/need` overlay, domain name & farm days with "Сегодня" badge
+ * Unified dark-theme Training Guide card for ALL Game Goals (Characters, Weapons, Artifacts —
+ * whether created manually, from Calculator, or imported via JSON):
+ *  - Long-press header to edit quickly!
+ *  - Attached Weapon & Artifact Set mini-badges
+ *  - Live In-Planner 3:1 Auto-Alchemy calculation & summary strip
+ *  - Clean availability days highlighted FIRST (zero verbose domain prefixes!)
+ *  - Zero duplicate resin line!
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TrainingGuideGoalCard(
     item: PlannerTaskWithSubtasks,
     dataset: LoadedDataset,
+    traveler: TravelerProfileEntity,
     accCharsById: Map<String, AccountCharacterEntity>,
+    extraStock: Map<String, Int>,
     serverDay: Int,
     lang: String,
     expanded: Boolean,
@@ -819,23 +982,37 @@ private fun TrainingGuideGoalCard(
                 ?: dataset.weaponsRu.firstOrNull { it.id == id }
         }
     }
+    val linkedArtifactSets = remember(task.artifactSetId, task.artifactSetIdsCsv, dataset.artifactSets) {
+        task.artifactSetIds().mapNotNull { dataset.artifactSetById(it) }
+    }
 
-    // Weighted progress across all subtasks (gives smooth progress bar reflecting 18/26, not just binary done!)
-    val progressFrac = remember(subs, task.completed) {
+    // Live 3:1 auto-alchemy across this goal's craftable materials!
+    val alchemyReport = remember(subs, extraStock, dataset.materials, lang) {
+        ResourceCalculatorEngine.resolvePlannerGoalAlchemy(subs, extraStock, dataset.materials, lang)
+    }
+
+    fun isSubEffectivelyDone(s: PlannerSubtaskEntity): Boolean {
+        if (s.done || s.current >= s.target) return true
+        val alch = s.materialId?.let { alchemyReport.byMaterialId[it] }
+        return alch != null && alch.missingAfterAlchemy == 0
+    }
+
+    val progressFrac = remember(subs, task.completed, alchemyReport) {
         if (task.completed) 1f
         else if (subs.isEmpty()) 0f
         else {
             val totalRatio = subs.sumOf { s ->
                 val tgt = s.target.coerceAtLeast(1)
-                (if (s.done) 1.0 else (s.current.coerceIn(0, tgt).toDouble() / tgt.toDouble()))
+                val alch = s.materialId?.let { alchemyReport.byMaterialId[it] }
+                val eff = maxOf(s.current, alch?.effectiveTotal ?: s.current)
+                if (isSubEffectivelyDone(s)) 1.0 else (eff.coerceIn(0, tgt).toDouble() / tgt.toDouble())
             }
             (totalRatio / subs.size.toDouble()).toFloat().coerceIn(0f, 1f)
         }
     }
     val progressPct = (progressFrac * 100f).toInt()
-    val doneCount = subs.count { it.done }
+    val doneCount = subs.count { isSubEffectivelyDone(it) }
 
-    // Group subtasks into Training Guide blocks
     val groupedBlocks = remember(subs, dataset.materials, task.category) {
         val map = linkedMapOf<SubtaskBlock, MutableList<PlannerSubtaskEntity>>()
         subs.forEach { s ->
@@ -845,16 +1022,28 @@ private fun TrainingGuideGoalCard(
         map
     }
 
-    val portraitUrl = linkedChar?.iconUrl ?: linkedWeapon?.iconUrl ?: subs.firstNotNullOfOrNull { it.materialId?.let { mid -> dataset.materials[mid]?.iconUrl } }.orEmpty()
-    val portraitRarity = linkedChar?.rarity ?: linkedWeapon?.rarity ?: 5
+    val portraitUrl = linkedChar?.iconUrl
+        ?: linkedWeapon?.iconUrl
+        ?: linkedArtifactSets.firstOrNull()?.iconUrl
+        ?: subs.firstNotNullOfOrNull { it.materialId?.let { mid -> dataset.materials[mid]?.iconUrl } }.orEmpty()
+    val portraitRarity = linkedChar?.rarity
+        ?: linkedWeapon?.rarity
+        ?: linkedArtifactSets.firstOrNull()?.maxRarity
+        ?: 5
     val portraitElement = linkedChar?.element
     val accLevel = linkedChar?.id?.let { accCharsById[it]?.level }
     val levelBadgeText = when {
         accLevel != null -> if (ru) "Ур. $accLevel" else "Lv.$accLevel"
         linkedChar != null -> "${linkedChar.rarity}★"
         linkedWeapon != null -> "${linkedWeapon.rarity}★"
+        linkedArtifactSets.isNotEmpty() -> if (ru) "Сет" else "Set"
         else -> task.priority
     }
+    val displayPortraitDesc = linkedChar?.let { resolveArchiveCharName(it, traveler, ru) }
+        ?: linkedWeapon?.name
+        ?: linkedArtifactSets.firstOrNull()?.localizedName(lang)
+        ?: task.title
+    val cleanedNotes = remember(task.notes) { cleanLegacyResinNote(task.notes) }
 
     val shape = RoundedCornerShape(FypDimens.RadiusCard)
     Surface(
@@ -866,20 +1055,22 @@ private fun TrainingGuideGoalCard(
         border = BorderStroke(1.dp, FypColors.BorderFrame),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Training-Guide style header row
+            // Header row — tap to expand/collapse, LONG-PRESS to edit quickly!
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggleExpand)
+                    .combinedClickable(
+                        onClick = onToggleExpand,
+                        onLongClick = onEdit,
+                    )
                     .padding(start = 12.dp, end = 6.dp, top = 12.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Avatar / Weapon portrait with bottom level strip
                 Box(modifier = Modifier.size(58.dp)) {
                     RarityPortrait(
                         imageUrl = portraitUrl,
                         rarity = portraitRarity,
-                        contentDescription = linkedChar?.name ?: linkedWeapon?.name ?: task.title,
+                        contentDescription = displayPortraitDesc,
                         element = portraitElement,
                         size = 58.dp,
                     )
@@ -933,7 +1124,7 @@ private fun TrainingGuideGoalCard(
 
                     Spacer(Modifier.height(4.dp))
 
-                    // Resin & days metadata line
+                    // Single clean resin & progress metadata line (never duplicated in notes!)
                     val metaParts = buildList {
                         if (task.estimatedResin > 0) {
                             val days = ceil(task.estimatedResin / 180.0).toInt().coerceAtLeast(1)
@@ -955,7 +1146,6 @@ private fun TrainingGuideGoalCard(
 
                     Spacer(Modifier.height(6.dp))
 
-                    // Training-Guide Progress Bar (dark track + #6DB98E green fill + subtle target notch + %)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -974,15 +1164,6 @@ private fun TrainingGuideGoalCard(
                                     .clip(RoundedCornerShape(3.dp))
                                     .background(if (progressPct >= 100) FypColors.SemOk else FypColors.Gold),
                             )
-                            // Crisp target tick mark near 85% (Training Guide visual cue)
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .padding(end = 10.dp)
-                                    .width(2.dp)
-                                    .fillMaxHeight()
-                                    .background(FypColors.Parchment.copy(alpha = 0.7f)),
-                            )
                         }
                         Text(
                             text = "$progressPct%",
@@ -992,7 +1173,6 @@ private fun TrainingGuideGoalCard(
                     }
                 }
 
-                // Menu & expand icon
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box {
                         IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(30.dp)) {
@@ -1021,7 +1201,7 @@ private fun TrainingGuideGoalCard(
                 }
             }
 
-            // Expanded Training Guide Breakdown
+            // Expanded Breakdown
             AnimatedVisibility(visible = expanded) {
                 Column(
                     modifier = Modifier
@@ -1030,15 +1210,75 @@ private fun TrainingGuideGoalCard(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (task.notes.isNotBlank()) {
+                    // Attached Weapon & Artifact Set(s) strip inside Character / Artifact build goals
+                    if ((linkedChar != null && linkedWeapon != null) || linkedArtifactSets.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (linkedChar != null && linkedWeapon != null) {
+                                AttachedGearMiniPill(
+                                    iconUrl = linkedWeapon.iconUrl,
+                                    rarity = linkedWeapon.rarity,
+                                    label = linkedWeapon.name,
+                                )
+                            }
+                            linkedArtifactSets.forEach { set ->
+                                AttachedGearMiniPill(
+                                    iconUrl = set.iconUrl,
+                                    rarity = set.maxRarity,
+                                    label = set.localizedName(lang),
+                                )
+                            }
+                        }
+                    }
+
+                    if (cleanedNotes.isNotBlank()) {
                         Text(
-                            text = task.notes,
+                            text = cleanedNotes,
                             style = MaterialTheme.typography.bodySmall,
                             color = FypColors.TextSecondary,
                         )
                     }
 
-                    // Block selector strip (Возвышение · Таланты · Оружие · Шаги) with green done checkmarks
+                    // Live In-Planner 3:1 Auto-Alchemy summary strip
+                    if (alchemyReport.steps.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(FypColors.ElAnemo.copy(alpha = 0.12f))
+                                .border(1.dp, FypColors.ElAnemo.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Icon(Icons.Rounded.AutoFixHigh, null, tint = FypColors.ElAnemo, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = if (alchemyReport.allCoveredByAlchemy) {
+                                        if (ru) "Алхимия 3:1: материалов хватает" else "3:1 Alchemy: enough materials"
+                                    } else {
+                                        if (ru) "Алхимия 3:1 (можно перекрафтить)" else "3:1 Alchemy (craftable now)"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = FypColors.ElAnemo,
+                                )
+                            }
+                            alchemyReport.steps.take(3).forEach { st ->
+                                Text(
+                                    text = "${st.consumedLower}× ${st.fromName} → ${st.craftCount}× ${st.toName}",
+                                    style = MaterialTheme.typography.labelSmall.tnum(),
+                                    color = FypColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    // Block filter strip
                     if (groupedBlocks.size > 1 || doneCount > 0) {
                         Row(
                             modifier = Modifier
@@ -1063,7 +1303,7 @@ private fun TrainingGuideGoalCard(
                                 BlockFilterChip(
                                     label = bLabel,
                                     selected = activeBlock == block,
-                                    allDone = list.all { it.done },
+                                    allDone = list.all { isSubEffectivelyDone(it) },
                                     onClick = { activeBlock = if (activeBlock == block) null else block },
                                 )
                             }
@@ -1086,9 +1326,9 @@ private fun TrainingGuideGoalCard(
                         }
                     }
 
-                    val displayedSubs = remember(subs, groupedBlocks, activeBlock, hideDoneSubs) {
+                    val displayedSubs = remember(subs, groupedBlocks, activeBlock, hideDoneSubs, alchemyReport) {
                         val base = if (activeBlock == null) subs else groupedBlocks[activeBlock].orEmpty()
-                        if (hideDoneSubs) base.filter { !it.done } else base
+                        if (hideDoneSubs) base.filter { !isSubEffectivelyDone(it) } else base
                     }
 
                     if (displayedSubs.isEmpty()) {
@@ -1102,12 +1342,13 @@ private fun TrainingGuideGoalCard(
                             MaterialSubtaskRow(
                                 sub = sub,
                                 material = sub.materialId?.let { dataset.materials[it] },
+                                alchemyInfo = sub.materialId?.let { alchemyReport.byMaterialId[it] },
                                 dungeonDaysFallback = sub.materialId?.let { dataset.dungeons.materialDays[it] }.orEmpty(),
                                 serverDay = serverDay,
                                 lang = lang,
                                 onCheckboxClick = { onSubtaskCheckboxClick(sub) },
                                 onRowClick = {
-                                    if (sub.target > 1) onSubtaskCountClick(sub) else onSubtaskCheckboxClick(sub)
+                                    if (sub.target > 1 || sub.materialId != null) onSubtaskCountClick(sub) else onSubtaskCheckboxClick(sub)
                                 },
                             )
                         }
@@ -1115,6 +1356,32 @@ private fun TrainingGuideGoalCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AttachedGearMiniPill(
+    iconUrl: String,
+    rarity: Int,
+    label: String,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(FypColors.Surface)
+            .border(1.dp, FypColors.BorderSubtle, RoundedCornerShape(8.dp))
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RarityPortrait(iconUrl, rarity, label, size = 24.dp)
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = FypColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1161,6 +1428,7 @@ private fun BlockFilterChip(
 private fun MaterialSubtaskRow(
     sub: PlannerSubtaskEntity,
     material: MaterialRecord?,
+    alchemyInfo: PlannerSubtaskAlchemyInfo?,
     dungeonDaysFallback: List<Int>,
     serverDay: Int,
     lang: String,
@@ -1175,7 +1443,9 @@ private fun MaterialSubtaskRow(
     }
     val farmableToday = days.isNotEmpty() && (serverDay == 7 || serverDay in days)
     val daysStr = TodayDungeonResolver.formatDaysShort(days, lang)
-    val dungeonName = material?.localizedDungeon(lang)
+    val cleanDungeon = TodayDungeonResolver.cleanDungeonName(material?.localizedDungeon(lang))
+    val coveredByAlchemy = alchemyInfo != null && alchemyInfo.missingAfterAlchemy == 0 && alchemyInfo.craftedFromLower > 0
+    val visuallyDone = sub.done || coveredByAlchemy
 
     Row(
         modifier = Modifier
@@ -1185,18 +1455,17 @@ private fun MaterialSubtaskRow(
             .border(
                 width = 1.dp,
                 color = when {
-                    sub.done -> FypColors.SemOk.copy(alpha = 0.25f)
+                    visuallyDone -> FypColors.SemOk.copy(alpha = 0.35f)
                     farmableToday -> FypColors.Gold.copy(alpha = 0.55f)
                     else -> FypColors.BorderSubtle
                 },
                 shape = RoundedCornerShape(9.dp),
             )
-            .alpha(if (sub.done) 0.62f else 1f)
+            .alpha(if (visuallyDone) 0.72f else 1f)
             .clickable(onClick = onRowClick)
             .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Material rarity icon tile with `current/target` bottom overlay (like Training Guide!)
         if (material != null && material.iconUrl.isNotBlank()) {
             Box(
                 modifier = Modifier
@@ -1224,7 +1493,7 @@ private fun MaterialSubtaskRow(
                     Text(
                         text = "${sub.current}/${sub.target}",
                         style = MaterialTheme.typography.labelSmall.tnum().copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
-                        color = if (sub.done) FypColors.SemOk else FypColors.Parchment,
+                        color = if (visuallyDone) FypColors.SemOk else FypColors.Parchment,
                         maxLines = 1,
                     )
                 }
@@ -1243,7 +1512,26 @@ private fun MaterialSubtaskRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (!dungeonName.isNullOrBlank() || daysStr.isNotBlank()) {
+
+            // Craft badge if lower-tier surplus crafts into this material!
+            if (alchemyInfo != null && alchemyInfo.craftedFromLower > 0) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = if (coveredByAlchemy) {
+                        if (ru) "+${alchemyInfo.craftedFromLower} алхимией · хватает" else "+${alchemyInfo.craftedFromLower} crafted · covered"
+                    } else {
+                        if (ru) "+${alchemyInfo.craftedFromLower} алхимией · осталось ${alchemyInfo.missingAfterAlchemy}"
+                        else "+${alchemyInfo.craftedFromLower} crafted · ${alchemyInfo.missingAfterAlchemy} left"
+                    },
+                    style = MaterialTheme.typography.labelSmall.tnum().copy(fontWeight = FontWeight.Medium),
+                    color = if (coveredByAlchemy) FypColors.SemOk else FypColors.ElAnemo,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            // Availability days FIRST (accent on days; cleaned short domain name only as secondary!)
+            if (daysStr.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1256,14 +1544,12 @@ private fun MaterialSubtaskRow(
                         modifier = Modifier.size(12.dp),
                     )
                     Text(
-                        text = listOfNotNull(dungeonName, daysStr.ifBlank { null }).joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (farmableToday) FypColors.Gold else FypColors.TextSecondary,
+                        text = daysStr,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (farmableToday) FypColors.Gold else FypColors.TextPrimary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (farmableToday && !sub.done) {
+                    if (farmableToday && !visuallyDone) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
@@ -1276,6 +1562,15 @@ private fun MaterialSubtaskRow(
                                 color = FypColors.SemOk,
                             )
                         }
+                    } else if (cleanDungeon.isNotBlank()) {
+                        Text(
+                            text = "· $cleanDungeon",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FypColors.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
                     }
                 }
             } else if (sub.target > 1 && material == null) {
@@ -1288,10 +1583,10 @@ private fun MaterialSubtaskRow(
         }
 
         Checkbox(
-            checked = sub.done,
+            checked = visuallyDone,
             onCheckedChange = { onCheckboxClick() },
             colors = CheckboxDefaults.colors(
-                checkedColor = FypColors.Gold,
+                checkedColor = if (coveredByAlchemy && !sub.done) FypColors.SemOk else FypColors.Gold,
                 checkmarkColor = FypColors.ParchmentInk,
                 uncheckedColor = FypColors.TextMuted,
             ),
@@ -1300,7 +1595,8 @@ private fun MaterialSubtaskRow(
     }
 }
 
-/** Clean, compact card for simple manual / Personal / Content goals without game-build chrome. */
+/** Clean, compact card for free-form manual Notes (supports long-press edit!). */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CompactManualGoalCard(
     item: PlannerTaskWithSubtasks,
@@ -1347,7 +1643,10 @@ private fun CompactManualGoalCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(onClick = onToggleExpand),
+                        .combinedClickable(
+                            onClick = onToggleExpand,
+                            onLongClick = onEdit,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {

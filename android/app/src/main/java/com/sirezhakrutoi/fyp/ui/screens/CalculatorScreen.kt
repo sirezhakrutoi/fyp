@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,11 +20,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Remove
@@ -34,8 +35,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -72,13 +71,15 @@ import java.util.Locale
 fun CalculatorScreen(vm: FypViewModel) {
     val ds by vm.dataset.collectAsState()
     val settings by vm.settings.collectAsState()
+    val traveler by vm.travelerProfile.collectAsState()
     val cfg by vm.calcConfig.collectAsState()
-    val inv by vm.inventoryMaterials.collectAsState()
     val accChars by vm.accountCharacters.collectAsState()
     val lang = settings.language
     val ru = lang == "ru"
 
-    val chars = remember(ds, lang, settings.showBeta) { ds.characters(lang, settings.showBeta) }
+    val chars = remember(ds, lang, settings.showBeta, traveler.twin) {
+        filterSelectedTravelerTwin(ds.characters(lang, settings.showBeta), traveler)
+    }
     val weapons = remember(ds, lang, settings.showBeta) { ds.weapons(lang, settings.showBeta).filter { it.rarity >= 3 } }
 
     val selectedChar = remember(chars, cfg.selectedCharacterId) {
@@ -87,8 +88,9 @@ fun CalculatorScreen(vm: FypViewModel) {
     val selectedWeapon = remember(weapons, cfg.selectedWeaponId) {
         weapons.firstOrNull { it.id == cfg.selectedWeaponId } ?: weapons.firstOrNull()
     }
+    val selectedCharName = selectedChar?.let { resolveArchiveCharName(it, traveler, ru) }
 
-    val calcResult = remember(cfg, selectedChar, selectedWeapon, inv, ds.materials, lang) {
+    val calcResult = remember(cfg, selectedChar, selectedWeapon, ds.materials, lang, selectedCharName) {
         if (cfg.mode == CalcMode.CHARACTER && selectedChar != null) {
             ResourceCalculatorEngine.calculateCharacter(
                 character = selectedChar,
@@ -97,26 +99,32 @@ fun CalculatorScreen(vm: FypViewModel) {
                 highCapTarget = cfg.highCapTarget,
                 currentTalents = cfg.currentTalents,
                 targetTalents = cfg.targetTalents,
-                inventory = inv,
+                inventory = emptyMap(),
                 materialsCatalog = ds.materials,
-                useInventory = cfg.useInventory,
+                useInventory = false,
                 lang = lang,
+                currentAscended = cfg.currentAscended,
+                targetAscended = cfg.targetAscended,
+                displayNameOverride = selectedCharName,
             )
         } else if (cfg.mode == CalcMode.WEAPON && selectedWeapon != null) {
             ResourceCalculatorEngine.calculateWeapon(
                 weapon = selectedWeapon,
                 currentLevel = cfg.currentLevel,
                 targetLevel = cfg.targetLevel,
-                inventory = inv,
+                inventory = emptyMap(),
                 materialsCatalog = ds.materials,
-                useInventory = cfg.useInventory,
+                useInventory = false,
                 lang = lang,
+                currentAscended = cfg.currentAscended,
+                targetAscended = cfg.targetAscended,
             )
         } else null
     }
 
     var showEntityPicker by remember { mutableStateOf(false) }
     var inspectedMaterial by remember { mutableStateOf<CalculatorMaterialNeed?>(null) }
+    var levelEditorTarget by remember { mutableStateOf<Boolean?>(null) } // false = current, true = target
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale("ru", "RU")) }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -129,9 +137,9 @@ fun CalculatorScreen(vm: FypViewModel) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column {
-                Text(if (ru) "Расчёт" else "Calculator", style = MaterialTheme.typography.titleLarge)
+                Text(if (ru) "Расчёт" else "Calculator", style = MaterialTheme.typography.titleLarge, color = FypColors.TextPrimary)
                 Text(
-                    text = if (ru) "Ресурсы, алхимия 3:1 и смола" else "Materials, 3:1 alchemy & resin",
+                    text = if (ru) "Точные уровни, возвышения, книжки опыта и смола" else "Exact levels, ascensions, EXP books & resin",
                     style = MaterialTheme.typography.bodySmall,
                     color = FypColors.TextSecondary,
                 )
@@ -167,13 +175,13 @@ fun CalculatorScreen(vm: FypViewModel) {
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (cfg.mode == CalcMode.CHARACTER && selectedChar != null) {
-                            RarityPortrait(selectedChar.iconUrl, selectedChar.rarity, selectedChar.name, element = selectedChar.element, size = 54.dp)
+                            RarityPortrait(selectedChar.iconUrl, selectedChar.rarity, selectedCharName ?: selectedChar.name, element = selectedChar.element, size = 54.dp)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(selectedChar.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(selectedCharName ?: selectedChar.name, style = MaterialTheme.typography.titleMedium, color = FypColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 val hasGood = accChars.any { it.characterId == selectedChar.id }
                                 Text(
-                                    text = if (hasGood) (if (ru) "Синхронизирован с GOOD · Нажмите для смены" else "Synced with GOOD · Tap to change")
+                                    text = if (hasGood) (if (ru) "Уровни из GOOD · Нажмите для смены" else "Levels from GOOD · Tap to change")
                                     else (if (ru) "Нажмите, чтобы выбрать другого персонажа" else "Tap to pick another character"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = FypColors.Gold,
@@ -185,7 +193,7 @@ fun CalculatorScreen(vm: FypViewModel) {
                             RarityPortrait(selectedWeapon.iconUrl, selectedWeapon.rarity, selectedWeapon.name, size = 54.dp)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(selectedWeapon.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(selectedWeapon.name, style = MaterialTheme.typography.titleMedium, color = FypColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     text = if (ru) "Нажмите, чтобы выбрать другое оружие" else "Tap to pick another weapon",
                                     style = MaterialTheme.typography.bodySmall,
@@ -198,45 +206,122 @@ fun CalculatorScreen(vm: FypViewModel) {
                 }
             }
 
-            // Levels Card (BOTH current & target editable + explicit 90 / 95 / 100 target for characters!)
+            // Exact Levels 1..90 + Explicit Unascended / Ascended (+) Split Card
             item {
-                val breakpoints = listOf(1, 20, 40, 50, 60, 70, 80, 90)
                 FypCard(padding = PaddingValues(12.dp)) {
-                    Text(if (ru) "Уровни (текущий → целевой)" else "Levels (current → target)", style = MaterialTheme.typography.titleSmall, color = FypColors.Gold)
+                    Text(
+                        text = if (ru) "Уровни и возвышения (нажмите на число для точного ввода)" else "Levels & Ascensions (tap number for exact level)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = FypColors.Gold,
+                    )
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        LevelStepperBox(
+                        ExactLevelControlBox(
                             label = if (ru) "Текущий" else "Current",
-                            value = cfg.currentLevel,
-                            onDec = {
-                                val prev = breakpoints.lastOrNull { it < cfg.currentLevel } ?: 1
-                                vm.updateCalcConfig { it.copy(currentLevel = prev) }
-                            },
-                            onInc = {
-                                val next = breakpoints.firstOrNull { it > cfg.currentLevel } ?: 90
-                                vm.updateCalcConfig {
-                                    it.copy(currentLevel = next, targetLevel = maxOf(it.targetLevel, next))
+                            level = cfg.currentLevel,
+                            ascended = cfg.currentAscended,
+                            ru = ru,
+                            onStep = { delta ->
+                                vm.updateCalcConfig { cur ->
+                                    val nl = (cur.currentLevel + delta).coerceIn(1, 90)
+                                    val nCurAsc = if (nl in ResourceCalculatorEngine.ASCENSION_BOUNDARIES && nl == cur.currentLevel) cur.currentAscended else false
+                                    val nTgt = maxOf(cur.targetLevel, nl)
+                                    val nTgtAsc = if (nTgt == nl) (cur.targetAscended || nCurAsc) else cur.targetAscended
+                                    cur.copy(currentLevel = nl, currentAscended = nCurAsc, targetLevel = nTgt, targetAscended = nTgtAsc)
                                 }
                             },
+                            onToggleAscended = {
+                                vm.updateCalcConfig { cur ->
+                                    val nextAsc = !cur.currentAscended
+                                    val nTgtAsc = if (cur.targetLevel == cur.currentLevel && nextAsc) true else cur.targetAscended
+                                    cur.copy(currentAscended = nextAsc, targetAscended = nTgtAsc)
+                                }
+                            },
+                            onTapNumber = { levelEditorTarget = false },
                             modifier = Modifier.weight(1f),
                         )
-                        LevelStepperBox(
+                        ExactLevelControlBox(
                             label = if (ru) "Целевой" else "Target",
-                            value = cfg.targetLevel,
-                            onDec = {
-                                val prev = breakpoints.lastOrNull { it < cfg.targetLevel } ?: 1
-                                val clamped = maxOf(prev, cfg.currentLevel)
-                                vm.updateCalcConfig { it.copy(targetLevel = clamped, highCapTarget = if (clamped < 90) 90 else it.highCapTarget) }
+                            level = cfg.targetLevel,
+                            ascended = cfg.targetAscended,
+                            ru = ru,
+                            onStep = { delta ->
+                                vm.updateCalcConfig { cur ->
+                                    val nl = (cur.targetLevel + delta).coerceIn(cur.currentLevel, 90)
+                                    val nTgtAsc = if (nl == cur.currentLevel && cur.currentAscended) true
+                                    else if (nl in ResourceCalculatorEngine.ASCENSION_BOUNDARIES && nl == cur.targetLevel) cur.targetAscended
+                                    else false
+                                    cur.copy(
+                                        targetLevel = nl,
+                                        targetAscended = nTgtAsc,
+                                        highCapTarget = if (nl < 90) 90 else cur.highCapTarget,
+                                    )
+                                }
                             },
-                            onInc = {
-                                val next = breakpoints.firstOrNull { it > cfg.targetLevel } ?: 90
-                                vm.updateCalcConfig { it.copy(targetLevel = next) }
+                            onToggleAscended = {
+                                vm.updateCalcConfig { cur ->
+                                    val minAsc = cur.targetLevel == cur.currentLevel && cur.currentAscended
+                                    val nextAsc = if (minAsc) true else !cur.targetAscended
+                                    cur.copy(targetAscended = nextAsc)
+                                }
                             },
+                            onTapNumber = { levelEditorTarget = true },
                             modifier = Modifier.weight(1f),
                         )
+                    }
+
+                    // Quick exact ascension threshold presets for target (e.g. 70, 70+, 80, 80+, 85, 90)
+                    Spacer(Modifier.height(8.dp))
+                    val targetQuickPresets = listOf(
+                        Triple("70", 70, false),
+                        Triple("70+", 70, true),
+                        Triple("80", 80, false),
+                        Triple("80+", 80, true),
+                        Triple("85", 85, false),
+                        Triple("90", 90, false),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (ru) "Цель:" else "Target:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FypColors.TextMuted,
+                        )
+                        targetQuickPresets.forEach { (lbl, lvl, asc) ->
+                            val active = cfg.targetLevel == lvl && (lvl !in ResourceCalculatorEngine.ASCENSION_BOUNDARIES || cfg.targetAscended == asc)
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (active) FypColors.Parchment else FypColors.SurfaceRaised,
+                                border = BorderStroke(1.dp, if (active) FypColors.Gold else FypColors.BorderSubtle),
+                                modifier = Modifier.clickable {
+                                    vm.updateCalcConfig { cur ->
+                                        val clampedLvl = maxOf(lvl, cur.currentLevel)
+                                        val effAsc = if (clampedLvl == cur.currentLevel && cur.currentAscended) true
+                                        else asc && (clampedLvl in ResourceCalculatorEngine.ASCENSION_BOUNDARIES)
+                                        cur.copy(
+                                            targetLevel = clampedLvl,
+                                            targetAscended = effAsc,
+                                            highCapTarget = if (clampedLvl < 90) 90 else cur.highCapTarget,
+                                        )
+                                    }
+                                },
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    style = MaterialTheme.typography.labelSmall.tnum().copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (active) FypColors.ParchmentInk else FypColors.TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
                     }
 
                     if (cfg.mode == CalcMode.CHARACTER) {
@@ -268,6 +353,7 @@ fun CalculatorScreen(vm: FypViewModel) {
                                     it.copy(
                                         highCapTarget = cap,
                                         targetLevel = if (cap > 90) 90 else it.targetLevel,
+                                        targetAscended = if (cap > 90) false else it.targetAscended,
                                     )
                                 }
                             },
@@ -276,7 +362,7 @@ fun CalculatorScreen(vm: FypViewModel) {
                 }
             }
 
-            // Talents Card (Presets 1/9/9, 1/10/10 PLUS individual current & target steppers for all 3 talents!)
+            // Talents Card
             if (cfg.mode == CalcMode.CHARACTER) {
                 item {
                     FypCard(padding = PaddingValues(12.dp)) {
@@ -363,41 +449,7 @@ fun CalculatorScreen(vm: FypViewModel) {
                 }
             }
 
-            // GOOD inventory toggle
-            item {
-                FypCard(padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (ru) "Учитывать инвентарь GOOD и алхимию 3:1" else "Subtract GOOD stock & 3:1 alchemy",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            Text(
-                                text = if (ru) "Нажмите на любую плитку материала, чтобы увидеть полное название или поправить остаток"
-                                else "Tap any material tile to view full name or edit stock",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = FypColors.TextMuted,
-                            )
-                        }
-                        Switch(
-                            checked = cfg.useInventory,
-                            onCheckedChange = { v -> vm.updateCalcConfig { it.copy(useInventory = v) } },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = FypColors.ParchmentInk,
-                                checkedTrackColor = FypColors.Gold,
-                                uncheckedThumbColor = FypColors.TextSecondary,
-                                uncheckedTrackColor = FypColors.SurfaceRaised,
-                            ),
-                        )
-                    }
-                }
-            }
-
-            // Calculation output: Materials 4-col rarity grid + 3:1 Alchemy + Resin/Days + Add Goal CTA
+            // Calculation output: Resin, Mora, EXP books (Hero's Wit + Adventurer's Exp), Materials 4-col grid + Add Goal CTA
             if (calcResult != null) {
                 item {
                     FypCard(padding = PaddingValues(12.dp)) {
@@ -414,41 +466,50 @@ fun CalculatorScreen(vm: FypViewModel) {
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(if (ru) "Мора (не хватает)" else "Mora (missing)", style = MaterialTheme.typography.labelSmall, color = FypColors.TextMuted)
+                                Text(if (ru) "Мора" else "Mora", style = MaterialTheme.typography.labelSmall, color = FypColors.TextMuted)
                                 Text(
-                                    text = numFmt.format(calcResult.missingMora),
+                                    text = numFmt.format(calcResult.totalMora),
                                     style = MaterialTheme.typography.titleSmall.tnum(),
                                     color = FypColors.TextPrimary,
                                 )
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            if (calcResult.heroWitCount > 0) {
-                                Text(
-                                    text = "${if (ru) "Опыт героя" else "Hero's Wit"}: ${calcResult.missingHeroWit} / ${calcResult.heroWitCount}",
-                                    style = MaterialTheme.typography.bodySmall.tnum(),
-                                    color = FypColors.TextSecondary,
-                                )
-                            }
-                            if (calcResult.mysticOreCount > 0) {
-                                Text(
-                                    text = "${if (ru) "Руда усиления" else "Mystic Ore"}: ${calcResult.missingMysticOre} / ${calcResult.mysticOreCount}",
-                                    style = MaterialTheme.typography.bodySmall.tnum(),
-                                    color = FypColors.TextSecondary,
-                                )
-                            }
-                            if (calcResult.masterlessStellaFortuna > 0) {
-                                Text(
-                                    text = "${if (ru) "Блуждающая Удача" else "Masterless Stella Fortuna"}: ×${calcResult.masterlessStellaFortuna}",
-                                    style = MaterialTheme.typography.bodySmall.tnum(),
-                                    color = FypColors.SemWarn,
-                                )
+
+                        if (calcResult.heroWitCount > 0 || calcResult.adventurerExpCount > 0 || calcResult.mysticOreCount > 0 || calcResult.masterlessStellaFortuna > 0) {
+                            Spacer(Modifier.height(8.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                if (calcResult.heroWitCount > 0 || calcResult.adventurerExpCount > 0) {
+                                    val expParts = buildList {
+                                        if (calcResult.heroWitCount > 0) {
+                                            add("${if (ru) "Опыт героя" else "Hero's Wit"} ×${calcResult.heroWitCount}")
+                                        }
+                                        if (calcResult.adventurerExpCount > 0) {
+                                            add("${if (ru) "Опыт искателя" else "Adventurer's Exp"} ×${calcResult.adventurerExpCount}")
+                                        }
+                                    }
+                                    Text(
+                                        text = expParts.joinToString("  +  "),
+                                        style = MaterialTheme.typography.bodySmall.tnum().copy(fontWeight = FontWeight.Medium),
+                                        color = FypColors.TextPrimary,
+                                    )
+                                }
+                                if (calcResult.mysticOreCount > 0) {
+                                    Text(
+                                        text = "${if (ru) "Волшебная руда усиления" else "Mystic Enhancement Ore"}: ×${calcResult.mysticOreCount}",
+                                        style = MaterialTheme.typography.bodySmall.tnum(),
+                                        color = FypColors.TextSecondary,
+                                    )
+                                }
+                                if (calcResult.masterlessStellaFortuna > 0) {
+                                    Text(
+                                        text = "${if (ru) "Блуждающая Удача" else "Masterless Stella Fortuna"}: ×${calcResult.masterlessStellaFortuna}",
+                                        style = MaterialTheme.typography.bodySmall.tnum(),
+                                        color = FypColors.SemWarn,
+                                    )
+                                }
                             }
                         }
+
                         Spacer(Modifier.height(12.dp))
                         FypParchmentButton(
                             text = if (ru) "Добавить цель в планировщик" else "Add Goal to Planner",
@@ -459,62 +520,29 @@ fun CalculatorScreen(vm: FypViewModel) {
                     }
                 }
 
-                // 3:1 Alchemy card
-                if (calcResult.alchemySteps.isNotEmpty()) {
+                // 4-column Rarity Material Grid (pure required totals; stock & 3:1 alchemy live inside Planner goals!)
+                if (calcResult.materials.isNotEmpty()) {
                     item {
-                        FypCard(
-                            borderColor = FypColors.ElAnemo.copy(alpha = 0.5f),
-                            padding = PaddingValues(12.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, tint = FypColors.ElAnemo, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (ru) "Алхимия 3:1 (можно скрафтить)" else "3:1 Alchemy Craft Plan",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = FypColors.ElAnemo,
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            calcResult.alchemySteps.forEach { step ->
-                                Text(
-                                    text = "${step.consumedLower}× ${step.fromName} → ${step.craftCount}× ${step.toName}",
-                                    style = MaterialTheme.typography.bodySmall.tnum(),
-                                    color = FypColors.TextSecondary,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 4-column Rarity Material Grid
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        calcResult.materials.chunked(4).forEach { rowItems ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                rowItems.forEach { need ->
-                                    val satisfied = need.missingAfterAlchemy == 0
-                                    val label = if (cfg.useInventory) {
-                                        if (satisfied) "${need.requiredTotal}/${need.requiredTotal}"
-                                        else "-${need.missingAfterAlchemy}"
-                                    } else {
-                                        "×${need.requiredTotal}"
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            calcResult.materials.chunked(4).forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    rowItems.forEach { need ->
+                                        MaterialRarityTile(
+                                            imageUrl = need.iconUrl,
+                                            name = need.name,
+                                            rarity = need.rarity,
+                                            countLabel = "×${need.requiredTotal}",
+                                            isSatisfied = false,
+                                            onClick = { inspectedMaterial = need },
+                                            modifier = Modifier.weight(1f),
+                                        )
                                     }
-                                    MaterialRarityTile(
-                                        imageUrl = need.iconUrl,
-                                        name = need.name,
-                                        rarity = need.rarity,
-                                        countLabel = label,
-                                        isSatisfied = satisfied && cfg.useInventory,
-                                        onClick = { inspectedMaterial = need },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                repeat(4 - rowItems.size) {
-                                    Spacer(Modifier.weight(1f))
+                                    repeat(4 - rowItems.size) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
@@ -526,43 +554,22 @@ fun CalculatorScreen(vm: FypViewModel) {
         }
     }
 
-    // Material Tap Modal (shows full name, domain/days, 3:1 crafted count, and manual stock edit)
-    inspectedMaterial?.let { need ->
-        var stockText by remember(need.materialId) { mutableStateOf((inv[need.materialId] ?: 0).toString()) }
+    // Exact Level Manual Input Modal
+    levelEditorTarget?.let { editingTarget ->
+        val initialVal = if (editingTarget) cfg.targetLevel else cfg.currentLevel
+        var levelInput by remember(editingTarget) { mutableStateOf(initialVal.toString()) }
         FypGameModal(
-            title = need.name,
-            subtitle = need.dungeonName?.let { dn ->
-                val d = TodayDungeonResolver.formatDaysShort(need.days, lang)
-                if (d.isNotBlank()) "$dn · $d" else dn
+            title = if (editingTarget) {
+                if (ru) "Целевой уровень (1–90)" else "Target Level (1–90)"
+            } else {
+                if (ru) "Текущий уровень (1–90)" else "Current Level (1–90)"
             },
-            onDismiss = { inspectedMaterial = null },
+            onDismiss = { levelEditorTarget = null },
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RarityPortrait(need.iconUrl, need.rarity, need.name, size = 52.dp)
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = if (ru) "Нужно всего: ${need.requiredTotal}" else "Required total: ${need.requiredTotal}",
-                        style = MaterialTheme.typography.bodyMedium.tnum(),
-                    )
-                    Text(
-                        text = if (ru) "В наличии: ${need.ownedDirect}" + (if (need.craftedFromLower > 0) " (+${need.craftedFromLower} алхимией)" else "")
-                        else "Owned: ${need.ownedDirect}" + (if (need.craftedFromLower > 0) " (+${need.craftedFromLower} crafted)" else ""),
-                        style = MaterialTheme.typography.bodySmall.tnum(),
-                        color = FypColors.TextSecondary,
-                    )
-                    Text(
-                        text = if (ru) "Осталось дофармить: ${need.missingAfterAlchemy}" else "Missing: ${need.missingAfterAlchemy}",
-                        style = MaterialTheme.typography.labelLarge.tnum(),
-                        color = if (need.missingAfterAlchemy == 0) FypColors.SemOk else FypColors.Gold,
-                    )
-                }
-            }
-            Spacer(Modifier.height(12.dp))
             OutlinedTextField(
-                value = stockText,
-                onValueChange = { stockText = it.filter { ch -> ch.isDigit() } },
-                label = { Text(if (ru) "Остаток в инвентаре" else "Inventory Stock") },
+                value = levelInput,
+                onValueChange = { levelInput = it.filter { ch -> ch.isDigit() }.take(2) },
+                label = { Text(if (ru) "Точный уровень (например, 85)" else "Exact level (e.g. 85)") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
@@ -577,13 +584,58 @@ fun CalculatorScreen(vm: FypViewModel) {
             )
             Spacer(Modifier.height(10.dp))
             FypParchmentButton(
-                text = if (ru) "Сохранить остаток" else "Update Stock",
+                text = if (ru) "Применить" else "Apply",
                 onClick = {
-                    vm.updateMaterialStock(need.materialId, stockText.toIntOrNull() ?: 0)
-                    inspectedMaterial = null
+                    val parsed = (levelInput.toIntOrNull() ?: initialVal).coerceIn(1, 90)
+                    vm.updateCalcConfig { cur ->
+                        if (editingTarget) {
+                            val nl = maxOf(parsed, cur.currentLevel)
+                            val nTgtAsc = if (nl == cur.currentLevel && cur.currentAscended) true else false
+                            cur.copy(targetLevel = nl, targetAscended = nTgtAsc, highCapTarget = if (nl < 90) 90 else cur.highCapTarget)
+                        } else {
+                            val nl = parsed
+                            val nTgt = maxOf(cur.targetLevel, nl)
+                            cur.copy(currentLevel = nl, currentAscended = false, targetLevel = nTgt)
+                        }
+                    }
+                    levelEditorTarget = null
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+    }
+
+    // Material Info Modal (shows full name, required count & clean availability days)
+    inspectedMaterial?.let { need ->
+        val daysStr = TodayDungeonResolver.formatDaysShort(need.days, lang)
+        val cleanDungeon = TodayDungeonResolver.cleanDungeonName(need.dungeonName)
+        FypGameModal(
+            title = need.name,
+            subtitle = when {
+                daysStr.isNotBlank() && cleanDungeon.isNotBlank() -> "$daysStr · $cleanDungeon"
+                daysStr.isNotBlank() -> daysStr
+                else -> null
+            },
+            onDismiss = { inspectedMaterial = null },
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RarityPortrait(need.iconUrl, need.rarity, need.name, size = 52.dp)
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = if (ru) "Нужно всего: ×${need.requiredTotal}" else "Required total: ×${need.requiredTotal}",
+                        style = MaterialTheme.typography.titleSmall.tnum(),
+                        color = FypColors.Gold,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = if (ru) "Учёт своих остатков и автоалхимия 3:1 доступны после добавления цели в «План»."
+                        else "Track your real stock and 3:1 auto-alchemy inside the goal in Planner.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FypColors.TextSecondary,
+                    )
+                }
+            }
         }
     }
 
@@ -619,8 +671,12 @@ fun CalculatorScreen(vm: FypViewModel) {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (cfg.mode == CalcMode.CHARACTER) {
-                    val list = chars.filter { ql.isEmpty() || it.name.lowercase().contains(ql) || it.goodKey.lowercase().contains(ql) }
+                    val list = chars.filter {
+                        val disp = resolveArchiveCharName(it, traveler, ru).lowercase()
+                        ql.isEmpty() || disp.contains(ql) || it.name.lowercase().contains(ql) || it.goodKey.lowercase().contains(ql)
+                    }
                     items(list, key = { it.id }) { c ->
+                        val disp = resolveArchiveCharName(c, traveler, ru)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -633,9 +689,9 @@ fun CalculatorScreen(vm: FypViewModel) {
                                 .padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            RarityPortrait(c.iconUrl, c.rarity, c.name, element = c.element, size = 40.dp)
+                            RarityPortrait(c.iconUrl, c.rarity, disp, element = c.element, size = 40.dp)
                             Spacer(Modifier.width(10.dp))
-                            Text(c.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(disp, style = MaterialTheme.typography.bodyMedium, color = FypColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 } else {
@@ -655,7 +711,7 @@ fun CalculatorScreen(vm: FypViewModel) {
                         ) {
                             RarityPortrait(w.iconUrl, w.rarity, w.name, size = 40.dp)
                             Spacer(Modifier.width(10.dp))
-                            Text(w.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(w.name, style = MaterialTheme.typography.bodyMedium, color = FypColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -665,29 +721,73 @@ fun CalculatorScreen(vm: FypViewModel) {
 }
 
 @Composable
-private fun LevelStepperBox(
+private fun ExactLevelControlBox(
     label: String,
-    value: Int,
-    onDec: () -> Unit,
-    onInc: () -> Unit,
+    level: Int,
+    ascended: Boolean,
+    ru: Boolean,
+    onStep: (Int) -> Unit,
+    onToggleAscended: () -> Unit,
+    onTapNumber: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val atBoundary = level in ResourceCalculatorEngine.ASCENSION_BOUNDARIES
+    val formatted = ResourceCalculatorEngine.formatLevel(level, ascended)
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(FypDimens.RadiusControl))
             .background(FypColors.SurfaceRaised)
             .border(1.dp, FypColors.BorderSubtle, RoundedCornerShape(FypDimens.RadiusControl))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 7.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = FypColors.TextMuted)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            IconButton(onClick = onDec, modifier = Modifier.size(30.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            IconButton(onClick = { onStep(-1) }, modifier = Modifier.size(30.dp)) {
                 Icon(Icons.Rounded.Remove, null, tint = FypColors.TextPrimary, modifier = Modifier.size(16.dp))
             }
-            Text("$value", style = MaterialTheme.typography.titleMedium.tnum(), color = FypColors.TextPrimary)
-            IconButton(onClick = onInc, modifier = Modifier.size(30.dp)) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(FypColors.Surface)
+                    .border(1.dp, FypColors.BorderFrame, RoundedCornerShape(6.dp))
+                    .clickable(onClick = onTapNumber)
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(formatted, style = MaterialTheme.typography.titleMedium.tnum(), color = FypColors.Gold)
+            }
+            IconButton(onClick = { onStep(1) }, modifier = Modifier.size(30.dp)) {
                 Icon(Icons.Rounded.Add, null, tint = FypColors.TextPrimary, modifier = Modifier.size(16.dp))
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            PresetMiniBtn("−10") { onStep(-10) }
+            PresetMiniBtn("+10") { onStep(10) }
+        }
+        if (atBoundary) {
+            Spacer(Modifier.height(5.dp))
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = if (ascended) FypColors.Parchment else FypColors.Surface,
+                border = BorderStroke(1.dp, if (ascended) FypColors.Gold else FypColors.BorderFrame),
+                modifier = Modifier.clickable(onClick = onToggleAscended),
+            ) {
+                Text(
+                    text = if (ascended) {
+                        if (ru) "$level+ Возвышен" else "$level+ Ascended"
+                    } else {
+                        if (ru) "$level Не возвышен" else "$level Unascended"
+                    },
+                    style = MaterialTheme.typography.labelSmall.tnum(),
+                    color = if (ascended) FypColors.ParchmentInk else FypColors.TextSecondary,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                )
             }
         }
     }

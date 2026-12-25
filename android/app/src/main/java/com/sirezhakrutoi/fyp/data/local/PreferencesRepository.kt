@@ -134,4 +134,13 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.HIDE_COMPLETED_DUNGEONS] = settings.hideCompletedDungeons
         }
     }
+
+    suspend fun resetAll(datasetVersion: String, lastSyncIso: String) {
+        context.fypDataStore.edit {
+            it.clear()
+            it[Keys.SEED_UNPACKED] = true
+            if (datasetVersion.isNotBlank()) it[Keys.DATASET_VERSION] = datasetVersion
+            if (lastSyncIso.isNotBlank()) it[Keys.LAST_SYNC_ISO] = lastSyncIso
+        }
+    }
 }

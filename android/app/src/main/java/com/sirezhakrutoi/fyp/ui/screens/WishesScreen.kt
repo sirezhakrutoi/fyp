@@ -95,6 +95,9 @@ fun WishesScreen(vm: FypViewModel) {
     val hardCap = CapturingRadianceEngine.hardPityFor(activeBanner)
     val softCap = CapturingRadianceEngine.softPityFor(activeBanner)
     val choices = remember(state) { CapturingRadianceEngine.availableOutcomes(state) }
+    val hasImportedHistoryForBanner = remember(wishes, activeBanner) {
+        wishes.any { it.bannerType == activeBanner && !it.manual }
+    }
 
     val bannerHistory = remember(wishes, activeBanner, historyFilter) {
         wishes.filter { w ->
@@ -116,7 +119,7 @@ fun WishesScreen(vm: FypViewModel) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column {
-                Text(if (ru) "Крутки" else "Wishes", style = MaterialTheme.typography.titleLarge)
+                Text(if (ru) "Крутки" else "Wishes", style = MaterialTheme.typography.titleLarge, color = FypColors.TextPrimary)
                 Text(
                     text = if (ru) "Локальный трекер · 5 баннеров" else "Local tracker · 5 banners",
                     style = MaterialTheme.typography.bodySmall,
@@ -163,7 +166,7 @@ fun WishesScreen(vm: FypViewModel) {
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Main Pity + Status + Capturing Radiance Card
+            // Main Pity + Static Status Indicator + Capturing Radiance Card
             item {
                 FypCard(padding = PaddingValues(14.dp)) {
                     Row(
@@ -171,7 +174,7 @@ fun WishesScreen(vm: FypViewModel) {
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        // Tappable Pity Number -> Manual Edit
+                        // Tappable Pity Number -> Manual Edit (pity + starting guarantee status)
                         Column(modifier = Modifier.clickable { showEditPityModal = true }) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text(
@@ -195,15 +198,17 @@ fun WishesScreen(vm: FypViewModel) {
                                 )
                             }
                             Text(
-                                text = "${if (ru) "4★ pity" else "4★ pity"}: ${state.pity4} / 10  ·  ${
-                                    if (ru) "всего" else "total"
-                                }: ${state.totalPulls}",
+                                text = if (hasImportedHistoryForBanner) {
+                                    "4★ pity: ${state.pity4} / 10  ·  ${if (ru) "всего" else "total"}: ${state.totalPulls}"
+                                } else {
+                                    if (ru) "Всего круток: ${state.totalPulls}" else "Total pulls: ${state.totalPulls}"
+                                },
                                 style = MaterialTheme.typography.labelSmall.tnum(),
                                 color = FypColors.TextSecondary,
                             )
                         }
 
-                        // Right clickable Banner Guarantee / Fate Point / Radiance Locked Status
+                        // Right STATIC Status Indicator (manual editing lives inside Edit Pity pencil dialog!)
                         Column(horizontalAlignment = Alignment.End) {
                             when (activeBanner) {
                                 CapturingRadianceEngine.BANNER_EVENT -> {
@@ -222,7 +227,6 @@ fun WishesScreen(vm: FypViewModel) {
                                         shape = RoundedCornerShape(FypDimens.RadiusControl),
                                         color = statusColor.copy(alpha = 0.16f),
                                         border = BorderStroke(1.dp, statusColor),
-                                        modifier = Modifier.clickable { vm.toggleBannerStatus(activeBanner) },
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
@@ -239,13 +243,6 @@ fun WishesScreen(vm: FypViewModel) {
                                             )
                                         }
                                     }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = if (isRadLocked) (if (ru) "Гарант Сияния (нельзя снять)" else "Locked Radiance guarantee")
-                                        else (if (ru) "Нажмите для смены" else "Tap to toggle"),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = FypColors.TextMuted,
-                                    )
                                 }
 
                                 CapturingRadianceEngine.BANNER_WEAPON,
@@ -256,7 +253,6 @@ fun WishesScreen(vm: FypViewModel) {
                                         shape = RoundedCornerShape(FypDimens.RadiusControl),
                                         color = color.copy(alpha = 0.16f),
                                         border = BorderStroke(1.dp, color),
-                                        modifier = Modifier.clickable { vm.toggleBannerStatus(activeBanner) },
                                     ) {
                                         Text(
                                             text = if (ru) "Очко судьбы ${state.fatePoints}/1" else "Fate Point ${state.fatePoints}/1",
@@ -265,12 +261,6 @@ fun WishesScreen(vm: FypViewModel) {
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                         )
                                     }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = if (ru) "Нажмите для смены" else "Tap to toggle",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = FypColors.TextMuted,
-                                    )
                                 }
 
                                 CapturingRadianceEngine.BANNER_NOVICE -> {
@@ -573,13 +563,16 @@ fun WishesScreen(vm: FypViewModel) {
         }
     }
 
-    // Manual Edit Pity Modal
+    // Manual Edit Pity + Starting Guarantee / Fate Point Status Modal
     if (showEditPityModal) {
-        var p5 by remember { mutableStateOf(state.pity5.toString()) }
-        var p4 by remember { mutableStateOf(state.pity4.toString()) }
+        var p5 by remember(activeBanner, state.pity5) { mutableStateOf(state.pity5.toString()) }
+        var p4 by remember(activeBanner, state.pity4) { mutableStateOf(state.pity4.toString()) }
+        var editGuaranteed by remember(activeBanner, state.guaranteed) { mutableStateOf(state.guaranteed) }
+        var editFatePoints by remember(activeBanner, state.fatePoints) { mutableIntStateOf(state.fatePoints.coerceIn(0, 1)) }
+
         FypGameModal(
-            title = if (ru) "Редактировать pity" else "Edit Pity",
-            subtitle = "5★: 0–$hardCap · 4★: 0–10",
+            title = if (ru) "Редактировать pity и статус" else "Edit Pity & Status",
+            subtitle = if (hasImportedHistoryForBanner) "5★: 0–$hardCap · 4★: 0–10" else "5★: 0–$hardCap",
             onDismiss = { showEditPityModal = false },
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -599,28 +592,92 @@ fun WishesScreen(vm: FypViewModel) {
                     ),
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedTextField(
-                    value = p4,
-                    onValueChange = { p4 = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("4★ pity") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = FypColors.Surface,
-                        unfocusedContainerColor = FypColors.Surface,
-                        focusedBorderColor = FypColors.Gold,
-                        unfocusedBorderColor = FypColors.BorderFrame,
-                        focusedTextColor = FypColors.TextPrimary,
-                        unfocusedTextColor = FypColors.TextPrimary,
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
+                if (hasImportedHistoryForBanner) {
+                    OutlinedTextField(
+                        value = p4,
+                        onValueChange = { p4 = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("4★ pity") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = FypColors.Surface,
+                            unfocusedContainerColor = FypColors.Surface,
+                            focusedBorderColor = FypColors.Gold,
+                            unfocusedBorderColor = FypColors.BorderFrame,
+                            focusedTextColor = FypColors.TextPrimary,
+                            unfocusedTextColor = FypColors.TextPrimary,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
-            Spacer(Modifier.height(12.dp))
+
+            // Starting guarantee / Fate Point status editor (moved here from static card indicator)
+            when (activeBanner) {
+                CapturingRadianceEngine.BANNER_EVENT -> {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = if (ru) "Стартовый статус гаранта" else "Starting Guarantee Status",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = FypColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    if (choices.isRadianceLocked) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(FypColors.ElElectro.copy(alpha = 0.14f))
+                                .border(1.dp, FypColors.ElElectro.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                .padding(10.dp),
+                        ) {
+                            Icon(Icons.Rounded.Lock, null, tint = FypColors.ElElectro, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = if (ru) "Счётчик Сияния 3/3 — следующее 5★ гарантированно Пленительное сияние."
+                                else "Radiance 3/3 — next 5★ is locked to guaranteed Capturing Radiance.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FypColors.TextPrimary,
+                            )
+                        }
+                    } else {
+                        FypSegmentBar(
+                            items = if (ru) listOf("50 / 50", "Гарант 100%") else listOf("50 / 50", "Guaranteed 100%"),
+                            selectedIndex = if (editGuaranteed) 1 else 0,
+                            onSelect = { editGuaranteed = (it == 1) },
+                        )
+                    }
+                }
+
+                CapturingRadianceEngine.BANNER_WEAPON,
+                CapturingRadianceEngine.BANNER_CHRONICLED -> {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = if (ru) "Очко судьбы" else "Fate Point",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = FypColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    FypSegmentBar(
+                        items = listOf("0 / 1", "1 / 1"),
+                        selectedIndex = editFatePoints.coerceIn(0, 1),
+                        onSelect = { editFatePoints = it },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
             FypParchmentButton(
                 text = if (ru) "Сохранить" else "Save",
                 onClick = {
-                    vm.setManualPity(activeBanner, p5.toIntOrNull() ?: state.pity5, p4.toIntOrNull() ?: state.pity4)
+                    vm.updateManualBannerEdit(
+                        bannerType = activeBanner,
+                        newPity5 = p5.toIntOrNull() ?: state.pity5,
+                        newPity4 = if (hasImportedHistoryForBanner) (p4.toIntOrNull() ?: state.pity4) else state.pity4,
+                        newGuaranteed = if (activeBanner == CapturingRadianceEngine.BANNER_EVENT && !choices.isRadianceLocked) editGuaranteed else null,
+                        newFatePoints = if (activeBanner == CapturingRadianceEngine.BANNER_WEAPON || activeBanner == CapturingRadianceEngine.BANNER_CHRONICLED) editFatePoints else null,
+                    )
                     showEditPityModal = false
                 },
                 modifier = Modifier.fillMaxWidth(),

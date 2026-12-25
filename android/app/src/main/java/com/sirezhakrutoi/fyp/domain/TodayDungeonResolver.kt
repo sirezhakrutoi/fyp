@@ -3,9 +3,12 @@ package com.sirezhakrutoi.fyp.domain
 import com.sirezhakrutoi.fyp.data.local.PlannerTaskWithSubtasks
 import com.sirezhakrutoi.fyp.data.model.DungeonsDataset
 import com.sirezhakrutoi.fyp.data.model.MaterialRecord
+import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 
 data class TodayDungeonItem(
     val taskId: String,
@@ -23,15 +26,27 @@ data class TodayDungeonItem(
 
 /**
  * Resolves the active Genshin server day (with 04:00 AM daily reset)
- * for EU (UTC+1), Asia (UTC+8), and NA (UTC-5), and extracts all domain-gated
+ * for EU (UTC+1), Asia (UTC+8), and NA (UTC-5), converts the server reset time
+ * accurately into the user's device local timezone, and extracts domain-gated
  * planner subtasks farmable today.
  */
 object TodayDungeonResolver {
 
+    private val DUNGEON_PREFIX_REGEX = Regex(
+        "^(?:Подземелье\\s+(?:воли|мастерства|благословения)\\s*[:：]\\s*|Domain\\s+of\\s+(?:Forgery|Mastery|Blessing)\\s*[:：]\\s*)",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun serverOffset(server: String): ZoneOffset = when (server.uppercase()) {
         "ASIA" -> ZoneOffset.ofHours(8)
         "NA", "AMERICA" -> ZoneOffset.ofHours(-5)
-        else -> ZoneOffset.ofHours(1) // EU
+        else -> ZoneOffset.ofHours(1) // EU (always fixed UTC+1, no DST)
+    }
+
+    /** Strips verbose domain prefixes like "Подземелье воли: " / "Domain of Mastery: " for crisp compact UI. */
+    fun cleanDungeonName(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return raw.trim().replace(DUNGEON_PREFIX_REGEX, "").trim()
     }
 
     /** Returns ISO day of week 1 (Monday) .. 7 (Sunday) accounting for 04:00 server reset. */
@@ -39,6 +54,39 @@ object TodayDungeonResolver {
         val serverTime: ZonedDateTime = nowInstant.atOffset(serverOffset(server)).toZonedDateTime()
         val effective = if (serverTime.hour < 4) serverTime.minusDays(1) else serverTime
         return effective.dayOfWeek.value // 1=Mon..7=Sun
+    }
+
+    /** Returns the exact Instant of the next 04:00 daily reset for the selected server. */
+    fun nextResetInstant(server: String, nowInstant: Instant = Instant.now()): Instant {
+        val offset = serverOffset(server)
+        val serverNow = nowInstant.atOffset(offset)
+        val todayReset = serverNow.toLocalDate().atTime(4, 0).atOffset(offset)
+        val next = if (serverNow.isBefore(todayReset)) todayReset else todayReset.plusDays(1)
+        return next.toInstant()
+    }
+
+    /**
+     * Converts the server's 04:00 daily reset into the user's local device clock (e.g. "08:00" in UTC+5 for EU).
+     */
+    fun localResetClockText(
+        server: String,
+        deviceZone: ZoneId = ZoneId.systemDefault(),
+        nowInstant: Instant = Instant.now(),
+    ): String {
+        val nextLocal = nextResetInstant(server, nowInstant).atZone(deviceZone)
+        return nextLocal.format(DateTimeFormatter.ofPattern("HH:mm"))
+    }
+
+    /** Formats remaining time until next server daily reset (e.g. "14ч 20м" / "14h 20m"). */
+    fun nextResetCountdown(server: String, lang: String, nowInstant: Instant = Instant.now()): String {
+        val minsTotal = Duration.between(nowInstant, nextResetInstant(server, nowInstant)).toMinutes().coerceAtLeast(0)
+        val h = minsTotal / 60
+        val m = minsTotal % 60
+        return if (lang == "ru") {
+            if (h > 0) "${h}ч ${m}м" else "${m}м"
+        } else {
+            if (h > 0) "${h}h ${m}m" else "${m}m"
+        }
     }
 
     fun dayName(dayOfWeek: Int, lang: String): String {
@@ -107,7 +155,7 @@ object TodayDungeonResolver {
                             materialName = mat?.localizedName(lang) ?: sub.title,
                             iconUrl = mat?.iconUrl ?: "",
                             rarity = mat?.rarity ?: 4,
-                            dungeonName = mat?.localizedDungeon(lang),
+                            dungeonName = cleanDungeonName(mat?.localizedDungeon(lang)).ifBlank { null },
                             current = sub.current,
                             target = sub.target,
                             completed = isDone,
@@ -126,7 +174,7 @@ object TodayDungeonResolver {
         if (entries.isEmpty()) {
             return if (lang == "ru") "Загрузка локального каталога Тейвата..." else "Loading local Teyvat dataset..."
         }
-        val names = entries.take(3).map { if (lang == "ru") it.nameRu else it.nameEn }.distinct()
+        val names = entries.take(3).map { cleanDungeonName(if (lang == "ru") it.nameRu else it.nameEn) }.filter { it.isNotBlank() }.distinct()
         return if (lang == "ru") {
             "Сегодня (${dayName(day, lang)}, $server): открыты ${names.joinToString(", ")}."
         } else {
