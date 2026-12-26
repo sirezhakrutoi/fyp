@@ -420,12 +420,14 @@ class PlanJsonCodecTest {
         assertTrue(subs.any { it.materialId == "202" && it.sourceGroup == "character" })
         assertTrue(subs.any { it.materialId == "202" && it.sourceGroup == "weapon" })
 
-        // Artifact 5-slot metadata & note persisted cleanly!
+        // Artifact 5-slot metadata & note persisted cleanly (legacy "АТК%" normalized to canonical "ATK%")!
         val meta = task.parsedMeta()
         assertEquals("КШ/КУ > АТК%", meta.artifactNote)
         assertEquals(5, meta.artifactSlots.size)
         assertEquals(2, meta.artifactSlots.first { it.slot == "flower" }.state)
-        assertEquals("АТК%", meta.artifactSlots.first { it.slot == "sands" }.desiredStat)
+        val sandsSlot = meta.artifactSlots.first { it.slot == "sands" }
+        assertEquals("ATK%", sandsSlot.effectiveMainStatCode())
+        assertEquals("АТК%", sandsSlot.displayStatLabel(ru = true))
 
         // Clean export preserves GoalMeta with ZERO nulls
         val exported = PlanJsonCodec.exportToJson(listOf(PlannerTaskWithSubtasks(task, subs)), dataset = ds)
@@ -438,4 +440,191 @@ class PlanJsonCodecTest {
         sampleFile.parentFile?.mkdirs()
         sampleFile.writeText(exported, Charsets.UTF_8)
     }
+
+    @Test
+    fun `v104 round-trip preserves Long materialInventory, weeklyBossCollected, structured artifact mainStat and substats across all goal types`() {
+        val ds = LoadedDataset(
+            charactersRu = listOf(CharacterRecord(id = "10000098", goodKey = "Clorinde", name = "Клоринда", rarity = 5)),
+            weaponsRu = listOf(WeaponRecord(id = "11515", goodKey = "Absolution", name = "Отпущение грехов", rarity = 5)),
+            artifactSets = listOf(ArtifactSetRecord(id = "15035", nameRu = "Фрагмент гармонической фантазии", nameEn = "Fragment of Harmonic Whimsy")),
+            materials = mapOf(
+                "202" to MaterialRecord("202", "Mora", "Мора", "Mora", 3, "currency"),
+                "104003" to MaterialRecord("104003", "HerosWit", "Опыт героя", "Hero's Wit", 4, "exp"),
+                "104002" to MaterialRecord("104002", "AdventurersExperience", "Опыт искателя приключений", "Adventurer's Exp", 3, "exp"),
+                "104001" to MaterialRecord("104001", "WanderersAdvice", "Опыт странника", "Wanderer's Advice", 2, "exp"),
+            ),
+        )
+        val fullV104Json = """
+            {
+              "format": "fyp-plan-v1",
+              "materialInventory": {
+                "Мора": 5000000000,
+                "Опыт героя": 420,
+                "Опыт искателя приключений": 180,
+                "Опыт странника": 95
+              },
+              "weeklyBossCollected": ["boss_arlecchino"],
+              "tasks": [
+                {
+                  "id": "char-1",
+                  "title": "Прокачать Клоринду",
+                  "priority": "P1",
+                  "category": "characters",
+                  "characterName": "Клоринда",
+                  "currentLevel": 70,
+                  "currentAscended": true,
+                  "targetLevel": 90,
+                  "currentTalents": [1, 8, 8],
+                  "targetTalents": [1, 10, 10],
+                  "weaponName": "Отпущение грехов",
+                  "weaponBuild": {"needsUpgrade": true, "currentLevel": 1, "targetLevel": 90},
+                  "artifactSetNames": ["Фрагмент гармонической фантазии"],
+                  "artifactSubStats": ["CRIT_RATE", "CRIT_DMG", "ATK%", "ER%"],
+                  "artifactNote": "ВЭ 120%+",
+                  "artifactSlots": [
+                    {"slot": "flower", "state": 2, "mainStat": "HP"},
+                    {"slot": "plume", "state": 2, "mainStat": "ATK"},
+                    {"slot": "sands", "state": 1, "mainStat": "ATK%"},
+                    {"slot": "goblet", "state": 0, "mainStat": "ELECTRO_DMG"},
+                    {"slot": "circlet", "state": 1, "mainStat": "CRIT_DMG"}
+                  ]
+                },
+                {
+                  "id": "art-1",
+                  "title": "Фарм Фрагмента",
+                  "priority": "P2",
+                  "category": "artifacts",
+                  "artifactSetNames": ["Фрагмент гармонической фантазии"],
+                  "artifactSubStats": ["CRIT_RATE", "CRIT_DMG"],
+                  "artifactSlots": [
+                    {"slot": "sands", "state": 1, "mainStat": "ATK%"},
+                    {"slot": "goblet", "state": 0, "mainStat": "ELECTRO_DMG"}
+                  ]
+                },
+                {
+                  "id": "content-1",
+                  "title": "Витая Бездна",
+                  "priority": "P3",
+                  "category": "content",
+                  "subtasks": [{"title": "12 этаж", "current": 0, "target": 1}]
+                },
+                {
+                  "id": "personal-1",
+                  "title": "Личное дело",
+                  "priority": "P4",
+                  "category": "personal",
+                  "subtasks": [{"title": "Сделать задачу", "current": 1, "target": 2}]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val imported = PlanJsonCodec.importDetailedFromJson(fullV104Json, dataset = ds, lang = "ru").getOrThrow()
+        assertEquals(4, imported.tasks.size)
+        assertEquals(0, imported.skippedTaskErrors.size)
+        assertEquals(5_000_000_000L, imported.accountWarehouseUpdates["202"])
+        assertEquals(420L, imported.accountWarehouseUpdates["104003"])
+        assertEquals(180L, imported.accountWarehouseUpdates["104002"])
+        assertEquals(95L, imported.accountWarehouseUpdates["104001"])
+        assertEquals(listOf("boss_arlecchino"), imported.weeklyBossCollectedKeys)
+
+        val charMeta = imported.tasks[0].first.parsedMeta()
+        assertEquals(listOf("CRIT_RATE", "CRIT_DMG", "ATK%", "ER%"), charMeta.artifactSubStats)
+        assertEquals("ELECTRO_DMG", charMeta.artifactSlots.first { it.slot == "goblet" }.mainStat)
+
+        val currentWeek = TodayDungeonResolver.currentServerWeekKey("EU")
+        val exported = PlanJsonCodec.exportToJson(
+            tasksWithSubtasks = imported.tasks.map { PlannerTaskWithSubtasks(it.first, it.second) },
+            dataset = ds,
+            accountStock = imported.accountWarehouseUpdates,
+            weeklyBossStatuses = mapOf(
+                "boss_arlecchino" to com.sirezhakrutoi.fyp.data.local.WeeklyBossStatusEntity("boss_arlecchino", currentWeek),
+            ),
+            currentWeekKey = currentWeek,
+            server = "EU",
+            lang = "ru",
+        )
+        assertFalse("Export must never emit literal nulls", exported.contains(": null"))
+        assertTrue(exported.contains("\"materialInventory\""))
+        assertTrue(exported.contains("5000000000"))
+        assertTrue(exported.contains("\"weeklyBossCollected\""))
+        assertTrue(exported.contains("\"artifactSubStats\""))
+        assertTrue(exported.contains("\"mainStat\": \"ELECTRO_DMG\""))
+
+        // Re-import exported JSON and verify full fidelity!
+        val reimported = PlanJsonCodec.importDetailedFromJson(exported, dataset = ds, lang = "ru").getOrThrow()
+        assertEquals(4, reimported.tasks.size)
+        assertEquals(5_000_000_000L, reimported.accountWarehouseUpdates["202"])
+        assertEquals(listOf("boss_arlecchino"), reimported.weeklyBossCollectedKeys)
+        assertEquals(listOf("CRIT_RATE", "CRIT_DMG", "ATK%", "ER%"), reimported.tasks[0].first.parsedMeta().artifactSubStats)
+
+        // Write real v1.0.4 exported sample for Python jsonschema validation against schema.json!
+        val v104Sample = java.io.File("build/tmp/fyp_v104_exported_sample.json")
+        v104Sample.parentFile?.mkdirs()
+        v104Sample.writeText(exported, Charsets.UTF_8)
+    }
+
+    @Test
+    fun `stress test handles legacy dungeonRuns, negative stocks, unknown fields, and isolated malformed tasks without crashing`() {
+        val stressJson = """
+            {
+              "format": "fyp-plan-v1",
+              "unknownTopField": true,
+              "materialInventory": {
+                "202": -500,
+                "104003": 5000000000
+              },
+              "tasks": [
+                {
+                  "title": "",
+                  "priority": "P1",
+                  "category": "personal"
+                },
+                {
+                  "id": "legacy-art",
+                  "title": "Старые артефакты v1.0.2",
+                  "priority": "P2",
+                  "category": "artifacts",
+                  "dungeonRuns": 40,
+                  "unknownNested": {"a": 1},
+                  "artifactSlots": [
+                    {"slot": "sands", "state": 99, "desiredStat": "ВЭ%"},
+                    {"slot": "goblet", "state": -3, "desiredStat": "Крио"},
+                    {"slot": "circlet", "state": 2, "desiredStat": "КШ%"}
+                  ],
+                  "materialStocks": {
+                    "202": -100
+                  }
+                },
+                {
+                  "id": "valid-note",
+                  "title": "Корректная заметка",
+                  "priority": "INVALID_PRIO",
+                  "category": "weird_cat",
+                  "subtasks": []
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val outcome = PlanJsonCodec.importDetailedFromJson(stressJson, dataset = null, lang = "ru").getOrThrow()
+        assertEquals("Empty-title task skipped in isolation", 1, outcome.skippedTaskErrors.size)
+        assertEquals("Both valid/legacy tasks imported", 2, outcome.tasks.size)
+        assertEquals("Negative Mora clamped to 0", 0L, outcome.accountWarehouseUpdates["202"])
+        assertEquals("Large Long value preserved", 5_000_000_000L, outcome.accountWarehouseUpdates["104003"])
+
+        val legacyMeta = outcome.tasks[0].first.parsedMeta()
+        val sands = legacyMeta.artifactSlots.first { it.slot == "sands" }
+        val goblet = legacyMeta.artifactSlots.first { it.slot == "goblet" }
+        val circlet = legacyMeta.artifactSlots.first { it.slot == "circlet" }
+        assertEquals(2, sands.state) // clamped from 99
+        assertEquals("ER%", sands.effectiveMainStatCode())
+        assertEquals(0, goblet.state) // clamped from -3
+        assertEquals("CRYO_DMG", goblet.effectiveMainStatCode())
+        assertEquals("CRIT_RATE", circlet.effectiveMainStatCode())
+
+        assertEquals("P2", outcome.tasks[1].first.priority)
+        assertEquals("personal", outcome.tasks[1].first.category)
+    }
 }
+

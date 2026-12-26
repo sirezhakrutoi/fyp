@@ -2759,12 +2759,15 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
     boss_candidates: list[str] = []
     world_boss_keywords = (
         "hypostasis", "regisvine", "oceanid", "maguu", "manifestation", "wolflord",
+        "primo geovishap", "perpetual mechanical",
         "bathysmal", "ruin serpent", "aeonblight", "jadeplume", "algorithm", "setekh",
         "baptist", "icewind", "emperor of fire", "experimental field", "millennial pearl",
         "hydro tulpa", "solitary suanni", "legatus golem", "gluttonous yumkasaur",
         "goldflame qucusaur", "secret source", "tenebrous papilla", "wayward hermetic",
         "lava dragon", "overseer", "radiant", "frostnight", "knuckle", "duckle",
         "landrover", "mechanized fortress", "fallen vigil", "precursor",
+        "whisperer of nightmares", "immortal construct", "chimeric winged lion",
+        "guardian blade of drifting snow", "wavebinder", "chimeric shellspinner",
     )
     for mid, m_en in mons_en.items():
         mtype = str(m_en.get("type") or "")

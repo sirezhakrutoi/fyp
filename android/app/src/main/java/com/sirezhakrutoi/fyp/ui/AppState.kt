@@ -14,6 +14,7 @@ import com.sirezhakrutoi.fyp.data.local.BannerPityStateEntity
 import com.sirezhakrutoi.fyp.data.local.FypDatabase
 import com.sirezhakrutoi.fyp.data.local.GoalMeta
 import com.sirezhakrutoi.fyp.data.local.InventoryMaterialEntity
+import com.sirezhakrutoi.fyp.data.local.MaterialInventoryEntity
 import com.sirezhakrutoi.fyp.data.local.PlannerSubtaskEntity
 import com.sirezhakrutoi.fyp.data.local.PlannerTaskEntity
 import com.sirezhakrutoi.fyp.data.local.PlannerTaskWithSubtasks
@@ -21,6 +22,7 @@ import com.sirezhakrutoi.fyp.data.local.PreferencesRepository
 import com.sirezhakrutoi.fyp.data.local.RedeemedCodeEntity
 import com.sirezhakrutoi.fyp.data.local.TravelerElementBuild
 import com.sirezhakrutoi.fyp.data.local.TravelerProfileEntity
+import com.sirezhakrutoi.fyp.data.local.WeeklyBossStatusEntity
 import com.sirezhakrutoi.fyp.data.local.WishRecordEntity
 import com.sirezhakrutoi.fyp.data.model.LoadedDataset
 import com.sirezhakrutoi.fyp.data.repo.DatasetSyncRepository
@@ -36,6 +38,7 @@ import com.sirezhakrutoi.fyp.domain.ResinCalculator
 import com.sirezhakrutoi.fyp.domain.ResinNotificationScheduler
 import com.sirezhakrutoi.fyp.domain.ResourceCalculatorEngine
 import com.sirezhakrutoi.fyp.domain.TodayDungeonResolver
+import com.sirezhakrutoi.fyp.domain.WaterfallPlannerEngine
 import com.sirezhakrutoi.fyp.domain.WishImportEngine
 import com.sirezhakrutoi.fyp.ui.modals.PlannerGoalDraft
 import com.sirezhakrutoi.fyp.ui.screens.resolveArchiveCharName
@@ -94,6 +97,9 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
     val activeTab: StateFlow<MainTab> = _activeTab.asStateFlow()
 
     private val _tabBackStack = MutableStateFlow<List<MainTab>>(emptyList())
+
+    private val _pendingArchiveBossId = MutableStateFlow<String?>(null)
+    val pendingArchiveBossId: StateFlow<String?> = _pendingArchiveBossId.asStateFlow()
 
     private val _showMapOverlay = MutableStateFlow(false)
     val showMapOverlay: StateFlow<Boolean> = _showMapOverlay.asStateFlow()
@@ -154,6 +160,16 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         SharingStarted.Eagerly,
         emptyList(),
     )
+
+    /** Unified account-wide material warehouse (`material_inventory`: materialId -> Long). */
+    val materialInventory: StateFlow<Map<String, Long>> = db.inventoryDao().observeMaterialInventory()
+        .map { list -> list.associate { it.materialId to it.ownedCount } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    /** Global Weekly Boss "collected this week" statuses keyed by bossId. */
+    val weeklyBossStatuses: StateFlow<Map<String, WeeklyBossStatusEntity>> = db.plannerDao().observeWeeklyBossStatuses()
+        .map { list -> list.associateBy { it.bossId } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     val inventoryMaterials: StateFlow<Map<String, Int>> = db.inventoryDao().observeMaterials()
         .map { list -> list.associate { it.materialId to it.count } }
@@ -269,6 +285,17 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
             return true
         }
         return false
+    }
+
+    /** Deep-links directly to a Boss detail page inside Archive -> Bosses & Local Legends. */
+    fun openBossInArchive(bossId: String) {
+        if (bossId.isBlank()) return
+        _pendingArchiveBossId.value = bossId
+        selectTab(MainTab.ARCHIVE)
+    }
+
+    fun consumePendingArchiveBossId() {
+        _pendingArchiveBossId.value = null
     }
 
     fun openMap(open: Boolean) {
@@ -426,9 +453,12 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Updates GoalMeta directly via SQL UPDATE (`updateTaskGoalMeta`) — NEVER triggers SQLite REPLACE/CASCADE!
+     */
     fun updateTaskGoalMeta(task: PlannerTaskEntity, newMeta: GoalMeta) = viewModelScope.launch {
         withContext(Dispatchers.IO) {
-            db.plannerDao().upsertTask(task.copy(goalMetaJson = newMeta.toJson()))
+            db.plannerDao().updateTaskGoalMeta(task.id, newMeta.toJson())
         }
     }
 
@@ -459,27 +489,45 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteTask(taskId: String) = viewModelScope.launch {
-        db.plannerDao().deleteTask(taskId)
+        withContext(Dispatchers.IO) {
+            db.plannerDao().deleteTask(taskId)
+        }
     }
 
     fun toggleTaskCompleted(task: PlannerTaskEntity) = viewModelScope.launch {
-        db.plannerDao().upsertTask(task.copy(completed = !task.completed))
-    }
-
-    fun moveTaskOrder(taskId: String, moveUp: Boolean) = viewModelScope.launch {
-        val ordered = tasks.value.map { it.task }.sortedBy { it.sortOrder }.toMutableList()
-        val idx = ordered.indexOfFirst { it.id == taskId }
-        if (idx == -1) return@launch
-        val swapIdx = if (moveUp) idx - 1 else idx + 1
-        if (swapIdx !in ordered.indices) return@launch
-        val item = ordered.removeAt(idx)
-        ordered.add(swapIdx, item)
-        val updated = ordered.mapIndexed { newIdx, t -> t.copy(sortOrder = newIdx) }
-        db.plannerDao().upsertTasks(updated)
+        withContext(Dispatchers.IO) {
+            db.plannerDao().updateTaskCompleted(task.id, !task.completed)
+        }
     }
 
     /**
-     * Logical check-off for subtasks:
+     * Reorders goals strictly within their same (completed, priority) Waterfall group using direct
+     * SQL UPDATE (`updateTaskSortOrder`) inside a transaction so subtasks are NEVER touched!
+     */
+    fun moveTaskOrder(taskId: String, moveUp: Boolean) = viewModelScope.launch {
+        val allOrdered = tasks.value.sortedWith(WaterfallPlannerEngine.WATERFALL_COMPARATOR)
+        val target = allOrdered.firstOrNull { it.task.id == taskId }?.task ?: return@launch
+        val sameBucket = allOrdered
+            .filter { it.task.completed == target.completed && it.task.priority.equals(target.priority, ignoreCase = true) }
+            .map { it.task }
+            .toMutableList()
+        val idx = sameBucket.indexOfFirst { it.id == taskId }
+        if (idx == -1) return@launch
+        val swapIdx = if (moveUp) idx - 1 else idx + 1
+        if (swapIdx !in sameBucket.indices) return@launch
+        val item = sameBucket.removeAt(idx)
+        sameBucket.add(swapIdx, item)
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                sameBucket.forEachIndexed { newIdx, t ->
+                    db.plannerDao().updateTaskSortOrder(t.id, newIdx)
+                }
+            }
+        }
+    }
+
+    /**
+     * Logical check-off for manual non-material subtasks:
      * - Checking a quantitative subtask confirms completing current -> target (remembering previousCurrent for undo!).
      * - Unchecking restores previousCurrent if available (or target - 1 / 0 for binary tasks).
      */
@@ -502,66 +550,89 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
                 done = false,
             )
         }
-        db.plannerDao().upsertSubtask(updated)
+        withContext(Dispatchers.IO) {
+            db.plannerDao().upsertSubtask(updated)
+        }
     }
 
-    /** Toggles "Собран на этой неделе" for weekly boss drops (auto-resets Monday 04:00 of selected server). */
-    fun toggleSubtaskWeeklyCollected(subtask: PlannerSubtaskEntity) = viewModelScope.launch {
+    /** Global Weekly Boss lock toggle by bossId (syncs immediately across ALL goals & "Можно пофармить"). */
+    fun toggleGlobalWeeklyBossCollected(bossKey: String) = viewModelScope.launch {
+        if (bossKey.isBlank()) return@launch
         val weekKey = TodayDungeonResolver.currentServerWeekKey(settings.value.server)
-        val nextKey = if (subtask.isCollectedThisWeek(weekKey)) "" else weekKey
-        db.plannerDao().upsertSubtask(subtask.copy(weeklyCollectedWeekKey = nextKey))
+        val existing = weeklyBossStatuses.value[bossKey]
+        val currentlyLocked = if (existing != null) {
+            existing.isCollectedThisWeek(weekKey)
+        } else {
+            val ds = _dataset.value
+            tasks.value.any { tws ->
+                tws.subtasks.any { sub ->
+                    val mid = sub.materialId
+                    mid != null &&
+                        ds.materials[mid]?.category == "weekly" &&
+                        ds.weeklyBossKeyForMaterial(mid) == bossKey &&
+                        sub.isCollectedThisWeek(weekKey)
+                }
+            }
+        }
+        val nextKey = if (currentlyLocked) "" else weekKey
+        withContext(Dispatchers.IO) {
+            db.plannerDao().upsertWeeklyBossStatus(WeeklyBossStatusEntity(bossId = bossKey, collectedWeekKey = nextKey))
+        }
     }
 
-    /** Updates subtask real stock; allows current > target so lower-tier surplus feeds 3:1 alchemy. */
+    /** Legacy subtask entrypoint — routes to global weekly boss status by bossId. */
+    fun toggleSubtaskWeeklyCollected(subtask: PlannerSubtaskEntity) {
+        val mid = subtask.materialId ?: return
+        val bossKey = _dataset.value.weeklyBossKeyForMaterial(mid)
+        toggleGlobalWeeklyBossCollected(bossKey)
+    }
+
+    /** Updates unified account-wide material stock (`material_inventory`, Long-safe). */
+    fun setAccountMaterialCount(materialId: String, newCount: Long) = viewModelScope.launch {
+        val clean = newCount.coerceIn(0L, 9_999_999_999L)
+        withContext(Dispatchers.IO) {
+            db.inventoryDao().upsertMaterialInventory(MaterialInventoryEntity(materialId = materialId, ownedCount = clean))
+        }
+    }
+
+    /** Atomically updates multiple account warehouse material stocks (e.g., 3-book EXP modal or 3:1 craft chain modal). */
+    fun setAccountMaterialsBatch(updates: Map<String, Long>) = viewModelScope.launch {
+        if (updates.isEmpty()) return@launch
+        val entities = updates.map { (mid, qty) ->
+            MaterialInventoryEntity(materialId = mid, ownedCount = qty.coerceIn(0L, 9_999_999_999L))
+        }
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                db.inventoryDao().upsertMaterialInventoryAll(entities)
+            }
+        }
+    }
+
+    /** Updates manual non-material subtask count OR routes DB materials into unified account warehouse. */
     fun updateSubtaskCount(subtask: PlannerSubtaskEntity, newCurrent: Int) = viewModelScope.launch {
         val clean = newCurrent.coerceAtLeast(0)
-        db.plannerDao().upsertSubtask(
-            subtask.copy(
-                current = clean,
-                previousCurrent = null,
-                done = clean >= subtask.target,
-            ),
-        )
-    }
-
-    /** Updates real account stock across all tiers of a craftable chain for live in-planner 3:1 alchemy. */
-    fun updatePlannerChainStock(
-        ownerTask: PlannerTaskWithSubtasks,
-        stockByMatId: Map<String, Int>,
-    ) = viewModelScope.launch {
-        val ds = _dataset.value
-        val matchedMatIds = mutableSetOf<String>()
-        val updatedSubtasks = mutableListOf<PlannerSubtaskEntity>()
-        for (sub in ownerTask.subtasks) {
-            val mid = sub.materialId ?: continue
-            val qty = stockByMatId[mid] ?: continue
-            matchedMatIds.add(mid)
-            val clean = qty.coerceAtLeast(0)
-            updatedSubtasks.add(
-                sub.copy(
+        val mid = subtask.materialId
+        if (mid != null && mid in _dataset.value.materials) {
+            setAccountMaterialCount(mid, clean.toLong())
+            return@launch
+        }
+        withContext(Dispatchers.IO) {
+            db.plannerDao().upsertSubtask(
+                subtask.copy(
                     current = clean,
                     previousCurrent = null,
-                    done = clean >= sub.target,
+                    done = clean >= subtask.target,
                 ),
             )
         }
-        withContext(Dispatchers.IO) {
-            if (updatedSubtasks.isNotEmpty()) {
-                db.plannerDao().upsertSubtasks(updatedSubtasks)
-            }
-            val extraEntities = stockByMatId
-                .filterKeys { it !in matchedMatIds }
-                .map { (mid, qty) ->
-                    InventoryMaterialEntity(
-                        materialId = mid,
-                        goodKey = ds.materials[mid]?.goodKey ?: "",
-                        count = qty.coerceAtLeast(0),
-                    )
-                }
-            if (extraEntities.isNotEmpty()) {
-                db.inventoryDao().upsertMaterials(extraEntities)
-            }
-        }
+    }
+
+    /** Updates all tiers of a craftable chain directly inside unified `material_inventory` for live Waterfall 3:1 alchemy. */
+    fun updatePlannerChainStock(
+        @Suppress("UNUSED_PARAMETER") ownerTask: PlannerTaskWithSubtasks,
+        stockByMatId: Map<String, Long>,
+    ) {
+        setAccountMaterialsBatch(stockByMatId)
     }
 
     fun importPlanJson(rawJson: String) = viewModelScope.launch {
@@ -569,6 +640,7 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         val twin = travelerProfile.value.twin
         val ds = awaitLoadedDataset()
         val startOrder = (tasks.value.maxOfOrNull { it.task.sortOrder } ?: -1) + 1
+        val weekKey = TodayDungeonResolver.currentServerWeekKey(settings.value.server)
         val result = withContext(Dispatchers.Default) {
             PlanJsonCodec.importDetailedFromJson(
                 rawInput = rawJson,
@@ -586,15 +658,17 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
                         db.plannerDao().deleteSubtasksForTask(task.id)
                         if (subs.isNotEmpty()) db.plannerDao().upsertSubtasks(subs)
                     }
-                    if (outcome.extraMaterialStocks.isNotEmpty()) {
-                        val extras = outcome.extraMaterialStocks.map { (mid, qty) ->
-                            InventoryMaterialEntity(
-                                materialId = mid,
-                                goodKey = ds.materials[mid]?.goodKey ?: "",
-                                count = qty.coerceAtLeast(0),
-                            )
+                    if (outcome.accountWarehouseUpdates.isNotEmpty()) {
+                        val invItems = outcome.accountWarehouseUpdates.map { (mid, qty) ->
+                            MaterialInventoryEntity(materialId = mid, ownedCount = qty.coerceIn(0L, 9_999_999_999L))
                         }
-                        db.inventoryDao().upsertMaterials(extras)
+                        db.inventoryDao().upsertMaterialInventoryAll(invItems)
+                    }
+                    if (outcome.weeklyBossCollectedKeys.isNotEmpty()) {
+                        val wbItems = outcome.weeklyBossCollectedKeys.map { bossKey ->
+                            WeeklyBossStatusEntity(bossId = bossKey, collectedWeekKey = weekKey)
+                        }
+                        db.plannerDao().upsertWeeklyBossStatuses(wbItems)
                     }
                 }
             }
@@ -619,8 +693,10 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         return PlanJsonCodec.exportToJson(
             tasksWithSubtasks = tasks.value,
             dataset = _dataset.value,
-            extraStock = inventoryMaterials.value,
+            accountStock = materialInventory.value,
+            weeklyBossStatuses = weeklyBossStatuses.value,
             currentWeekKey = TodayDungeonResolver.currentServerWeekKey(s.server),
+            server = s.server,
             lang = s.language,
         )
     }
@@ -672,18 +748,11 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         selectTab(MainTab.CALC)
     }
 
-    fun updateMaterialStock(materialId: String, newCount: Int) = viewModelScope.launch {
-        val mat = _dataset.value.materials[materialId]
-        db.inventoryDao().upsertMaterial(
-            InventoryMaterialEntity(
-                materialId = materialId,
-                goodKey = mat?.goodKey ?: "",
-                count = newCount.coerceAtLeast(0),
-            ),
-        )
+    fun updateMaterialStock(materialId: String, newCount: Int) {
+        setAccountMaterialCount(materialId, newCount.coerceAtLeast(0).toLong())
     }
 
-    fun addCalculationToPlanner(initialOwnedMora: Int = 0) = viewModelScope.launch {
+    fun addCalculationToPlanner(initialOwnedMora: Long? = null) = viewModelScope.launch {
         val cfg = _calcConfig.value
         val s = settings.value
         val ds = _dataset.value
@@ -757,20 +826,18 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        val finalSubs = if (initialOwnedMora > 0) {
-            pair.second.map { sub ->
-                if (sub.materialId == ResourceCalculatorEngine.MORA_ID) {
-                    sub.copy(current = initialOwnedMora, done = initialOwnedMora >= sub.target)
-                } else sub
-            }
-        } else {
-            pair.second
-        }
-
         withContext(Dispatchers.IO) {
             db.withTransaction {
                 db.plannerDao().upsertTask(pair.first)
-                if (finalSubs.isNotEmpty()) db.plannerDao().upsertSubtasks(finalSubs)
+                if (pair.second.isNotEmpty()) db.plannerDao().upsertSubtasks(pair.second)
+                if (initialOwnedMora != null && initialOwnedMora > 0L) {
+                    db.inventoryDao().upsertMaterialInventory(
+                        MaterialInventoryEntity(
+                            materialId = ResourceCalculatorEngine.MORA_ID,
+                            ownedCount = initialOwnedMora.coerceIn(0L, 9_999_999_999L),
+                        ),
+                    )
+                }
             }
         }
         showMessage(
@@ -828,7 +895,6 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveTravelerProfile(profile: TravelerProfileEntity) = viewModelScope.launch {
-        db.inventoryDao().upsertTraveler(profile)
         // Also mirror Traveler element builds into account_characters so Calculator auto-fills them!
         val builds = decodeTravelerBuilds(profile.elementBuildsJson)
         val prefix = if (profile.twin == "lumine") "10000007" else "10000005"
@@ -844,7 +910,12 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
                 talentBurst = b.talentBurst.coerceIn(1, 10),
             )
         }
-        db.inventoryDao().upsertCharacters(entries)
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                db.inventoryDao().upsertTraveler(profile)
+                db.inventoryDao().upsertCharacters(entries)
+            }
+        }
         _showTravelerWizard.value = false
         showMessage(if (settings.value.language == "ru") "Профиль Путешественника сохранён" else "Traveler profile saved")
     }
@@ -999,8 +1070,12 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
             outcome = outcome.code,
             manual = true,
         )
-        db.wishDao().upsertWish(record)
-        db.wishDao().upsertPityState(updatedState)
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                db.wishDao().upsertWish(record)
+                db.wishDao().upsertPityState(updatedState)
+            }
+        }
     }
 
     fun importWishesFromAuthkey(authkeyUrl: String) = viewModelScope.launch {
@@ -1016,8 +1091,12 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         _wishSyncProgress.value = null
         _pendingAuthkeyUrl.value = null // Immediately drop temporary authkey from RAM!
         result.onSuccess { res ->
-            db.wishDao().upsertWishes(res.mergedRecords)
-            db.wishDao().upsertPityStates(res.updatedStates)
+            withContext(Dispatchers.IO) {
+                db.withTransaction {
+                    db.wishDao().upsertWishes(res.mergedRecords)
+                    db.wishDao().upsertPityStates(res.updatedStates)
+                }
+            }
             _showWishImportModal.value = false
             showMessage(
                 if (lang == "ru") "Загружено новых круток: ${res.newAddedCount}"
@@ -1035,8 +1114,12 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
             WishImportEngine.importFromJson(rawJson, existing, standard5StarNamesLower())
         }
         result.onSuccess { res ->
-            db.wishDao().upsertWishes(res.mergedRecords)
-            db.wishDao().upsertPityStates(res.updatedStates)
+            withContext(Dispatchers.IO) {
+                db.withTransaction {
+                    db.wishDao().upsertWishes(res.mergedRecords)
+                    db.wishDao().upsertPityStates(res.updatedStates)
+                }
+            }
             _showWishImportModal.value = false
             showMessage(
                 if (lang == "ru") "Импорт ${res.sourceLabel}: +${res.newAddedCount} круток"
@@ -1073,6 +1156,8 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
             settings = prefs.getSettings(),
             tasks = allTasks.map { it.task },
             subtasks = allTasks.flatMap { it.subtasks },
+            materialInventory = db.inventoryDao().getAllMaterialInventory(),
+            weeklyBossStatuses = db.plannerDao().getAllWeeklyBossStatuses(),
             inventoryMaterials = db.inventoryDao().getAllMaterials(),
             accountCharacters = db.inventoryDao().getAllCharacters(),
             accountWeapons = db.inventoryDao().getAllWeapons(),
@@ -1090,13 +1175,37 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         FullBackupCodec.decode(rawJson).onSuccess { payload ->
             val validTaskIds = payload.tasks.map { it.id }.toSet()
             val safeSubtasks = payload.subtasks.filter { it.taskId in validTaskIds }
+
+            // Lossless migration when restoring a v1.0.3 (or older) backup that lacks materialInventory
+            val restoredMaterialInventory = if (payload.materialInventory.isNotEmpty()) {
+                payload.materialInventory
+            } else {
+                val merged = linkedMapOf<String, Long>()
+                payload.inventoryMaterials.forEach { m ->
+                    if (m.materialId.isNotBlank() && m.count > 0) {
+                        merged[m.materialId] = maxOf(merged[m.materialId] ?: 0L, m.count.toLong())
+                    }
+                }
+                safeSubtasks.forEach { s ->
+                    val mid = s.materialId
+                    if (!mid.isNullOrBlank() && s.current > 0) {
+                        merged[mid] = maxOf(merged[mid] ?: 0L, s.current.toLong())
+                    }
+                }
+                merged.map { (mid, qty) -> MaterialInventoryEntity(materialId = mid, ownedCount = qty) }
+            }
+
             withContext(Dispatchers.IO) {
                 db.withTransaction {
                     db.plannerDao().clearSubtasks()
                     db.plannerDao().clearTasks()
+                    db.plannerDao().clearWeeklyBossStatuses()
                     if (payload.tasks.isNotEmpty()) db.plannerDao().upsertTasks(payload.tasks)
                     if (safeSubtasks.isNotEmpty()) db.plannerDao().upsertSubtasks(safeSubtasks)
+                    if (payload.weeklyBossStatuses.isNotEmpty()) db.plannerDao().upsertWeeklyBossStatuses(payload.weeklyBossStatuses)
 
+                    db.inventoryDao().clearMaterialInventory()
+                    if (restoredMaterialInventory.isNotEmpty()) db.inventoryDao().upsertMaterialInventoryAll(restoredMaterialInventory)
                     db.inventoryDao().clearMaterials()
                     if (payload.inventoryMaterials.isNotEmpty()) db.inventoryDao().upsertMaterials(payload.inventoryMaterials)
                     db.inventoryDao().clearCharacters()
@@ -1142,6 +1251,8 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
             db.withTransaction {
                 db.plannerDao().clearSubtasks()
                 db.plannerDao().clearTasks()
+                db.plannerDao().clearWeeklyBossStatuses()
+                db.inventoryDao().clearMaterialInventory()
                 db.inventoryDao().clearMaterials()
                 db.inventoryDao().clearCharacters()
                 db.inventoryDao().clearWeapons()

@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -18,16 +19,35 @@ interface PlannerDao {
     @Query("SELECT * FROM planner_tasks ORDER BY sortOrder ASC, createdAt ASC")
     suspend fun getAllTasksWithSubtasks(): List<PlannerTaskWithSubtasks>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    /**
+     * IMPORTANT: Uses @Upsert (INSERT OR UPDATE), NEVER @Insert(onConflict = REPLACE)!
+     * SQLite REPLACE deletes and re-inserts the parent row, which CASCADE-deletes all planner_subtasks!
+     */
+    @Upsert
     suspend fun upsertTask(task: PlannerTaskEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertTasks(tasks: List<PlannerTaskEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Update
+    suspend fun updateTask(task: PlannerTaskEntity)
+
+    @Update
+    suspend fun updateTasks(tasks: List<PlannerTaskEntity>)
+
+    @Query("UPDATE planner_tasks SET goalMetaJson = :metaJson WHERE id = :taskId")
+    suspend fun updateTaskGoalMeta(taskId: String, metaJson: String)
+
+    @Query("UPDATE planner_tasks SET completed = :completed WHERE id = :taskId")
+    suspend fun updateTaskCompleted(taskId: String, completed: Boolean)
+
+    @Query("UPDATE planner_tasks SET sortOrder = :sortOrder WHERE id = :taskId")
+    suspend fun updateTaskSortOrder(taskId: String, sortOrder: Int)
+
+    @Upsert
     suspend fun upsertSubtask(subtask: PlannerSubtaskEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertSubtasks(subtasks: List<PlannerSubtaskEntity>)
 
     @Query("DELETE FROM planner_tasks WHERE id = :taskId")
@@ -41,10 +61,46 @@ interface PlannerDao {
 
     @Query("DELETE FROM planner_subtasks")
     suspend fun clearSubtasks()
+
+    // --- Global Weekly Boss Status (by bossId) ---
+
+    @Query("SELECT * FROM weekly_boss_status")
+    fun observeWeeklyBossStatuses(): Flow<List<WeeklyBossStatusEntity>>
+
+    @Query("SELECT * FROM weekly_boss_status")
+    suspend fun getAllWeeklyBossStatuses(): List<WeeklyBossStatusEntity>
+
+    @Upsert
+    suspend fun upsertWeeklyBossStatus(status: WeeklyBossStatusEntity)
+
+    @Upsert
+    suspend fun upsertWeeklyBossStatuses(statuses: List<WeeklyBossStatusEntity>)
+
+    @Query("DELETE FROM weekly_boss_status")
+    suspend fun clearWeeklyBossStatuses()
 }
 
 @Dao
 interface InventoryDao {
+    // --- Unified Account Material Inventory (v1.0.4+) ---
+
+    @Query("SELECT * FROM material_inventory")
+    fun observeMaterialInventory(): Flow<List<MaterialInventoryEntity>>
+
+    @Query("SELECT * FROM material_inventory")
+    suspend fun getAllMaterialInventory(): List<MaterialInventoryEntity>
+
+    @Upsert
+    suspend fun upsertMaterialInventory(item: MaterialInventoryEntity)
+
+    @Upsert
+    suspend fun upsertMaterialInventoryAll(items: List<MaterialInventoryEntity>)
+
+    @Query("DELETE FROM material_inventory")
+    suspend fun clearMaterialInventory()
+
+    // --- Legacy inventory_materials (kept for backward-compat migration/backup) ---
+
     @Query("SELECT * FROM inventory_materials")
     fun observeMaterials(): Flow<List<InventoryMaterialEntity>>
 

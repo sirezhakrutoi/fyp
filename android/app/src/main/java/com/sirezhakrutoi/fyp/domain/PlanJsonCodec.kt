@@ -1,11 +1,13 @@
 package com.sirezhakrutoi.fyp.domain
 
 import com.sirezhakrutoi.fyp.data.local.ArtifactSlotPlan
+import com.sirezhakrutoi.fyp.data.local.ArtifactStatCatalog
 import com.sirezhakrutoi.fyp.data.local.GoalMeta
 import com.sirezhakrutoi.fyp.data.local.PlannerSubtaskEntity
 import com.sirezhakrutoi.fyp.data.local.PlannerTaskEntity
 import com.sirezhakrutoi.fyp.data.local.PlannerTaskWithSubtasks
 import com.sirezhakrutoi.fyp.data.local.WeaponBuildMeta
+import com.sirezhakrutoi.fyp.data.local.WeeklyBossStatusEntity
 import com.sirezhakrutoi.fyp.data.model.ArtifactSetRecord
 import com.sirezhakrutoi.fyp.data.model.CharacterRecord
 import com.sirezhakrutoi.fyp.data.model.LoadedDataset
@@ -18,8 +20,10 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.time.Instant
 import java.util.UUID
 import kotlin.math.max
@@ -29,6 +33,8 @@ import kotlin.math.min
 data class PlanDocumentDto(
     val format: String,
     val exportedAt: String? = null,
+    val materialInventory: Map<String, Long>? = null,
+    val weeklyBossCollected: List<String>? = null,
     val tasks: List<PlanTaskDto>,
 )
 
@@ -52,6 +58,7 @@ data class PlanTaskDto(
     val artifactSetName: String? = null,
     val artifactSetNames: List<String>? = null,
     val artifactSlots: List<ArtifactSlotPlan>? = null,
+    val artifactSubStats: List<String>? = null,
     val artifactNote: String? = null,
     val currentLevel: Int? = null,
     val targetLevel: Int? = null,
@@ -60,7 +67,7 @@ data class PlanTaskDto(
     val highCapTarget: Int? = null,
     val currentTalents: List<Int>? = null,
     val targetTalents: List<Int>? = null,
-    val materialStocks: Map<String, Int>? = null,
+    val materialStocks: Map<String, Long>? = null,
     val estimatedResin: Int? = null,
     val subtasks: List<PlanSubtaskDto>? = null,
 )
@@ -68,8 +75,8 @@ data class PlanTaskDto(
 @Serializable
 data class PlanSubtaskDto(
     val title: String,
-    val current: Int? = null,
-    val target: Int? = null,
+    val current: Long? = null,
+    val target: Long? = null,
     val done: Boolean? = null,
     val materialId: String? = null,
     val dungeonDays: List<Int>? = null,
@@ -78,23 +85,28 @@ data class PlanSubtaskDto(
 
 data class PlanImportOutcome(
     val tasks: List<Pair<PlannerTaskEntity, List<PlannerSubtaskEntity>>>,
-    val extraMaterialStocks: Map<String, Int>,
-    val skippedTaskErrors: List<String>,
-    val warnings: List<String>,
+    val accountWarehouseUpdates: Map<String, Long> = emptyMap(),
+    val extraMaterialStocks: Map<String, Int> = emptyMap(),
+    val weeklyBossCollectedKeys: List<String> = emptyList(),
+    val skippedTaskErrors: List<String> = emptyList(),
+    val warnings: List<String> = emptyList(),
 )
 
 /**
  * Import & Export codec for `fyp-plan-v1` JSON (100% aligned with `skills/fyp-planner/schema.json`):
- *  - Export omits all null / redundant optional fields (`explicitNulls = false`) and preserves full GoalMeta
- *    (levels, ascensions, talents, weaponBuild, 5-slot artifact checklist) so exported files validate against schema.json.
- *  - Import parses every task in isolation (never crashes on partial/missing optional fields), handles
- *    weapons with targetLevel-only, characters with talents-only, unmatched character names without weapon hijack,
- *    Traveler element+twin matching, optional `materialStocks` overlay, and preserves all manual subtasks.
+ *  - Export omits all null / redundant optional fields (`explicitNulls = false`), includes Long-safe account
+ *    `materialInventory` and `weeklyBossCollected`, preserves full GoalMeta (levels, ascensions, talents,
+ *    weaponBuild, 5-slot artifact checklist with structured `mainStat` + `artifactSubStats`), and computes live
+ *    Waterfall remaining resin.
+ *  - Import parses every task in isolation (never crashes on partial/missing/malformed optional fields),
+ *    clamps negative/overflow values safely, ignores legacy fields like `dungeonRuns`, merges account stock
+ *    into `accountWarehouseUpdates`, supports Traveler element+twin matching, and preserves all manual subtasks.
  */
 object PlanJsonCodec {
 
     private val VALID_PRIORITIES = setOf("P1", "P2", "P3", "P4")
     private val VALID_CATEGORIES = setOf("characters", "weapons", "artifacts", "content", "personal")
+    private const val MAX_SAFE_LONG_STOCK = 9_999_999_999L
 
     @OptIn(ExperimentalSerializationApi::class)
     private val exportJson = Json {
@@ -114,31 +126,60 @@ object PlanJsonCodec {
     fun exportToJson(
         tasksWithSubtasks: List<PlannerTaskWithSubtasks>,
         dataset: LoadedDataset? = null,
+        accountStock: Map<String, Long> = emptyMap(),
+        weeklyBossStatuses: Map<String, WeeklyBossStatusEntity> = emptyMap(),
         extraStock: Map<String, Int> = emptyMap(),
         currentWeekKey: String = "",
+        server: String = "EU",
         lang: String = "ru",
     ): String {
+        val mergedStock = linkedMapOf<String, Long>()
+        extraStock.forEach { (k, v) -> if (v > 0) mergedStock[k] = v.toLong() }
+        accountStock.forEach { (k, v) -> mergedStock[k] = v.coerceIn(0L, MAX_SAFE_LONG_STOCK) }
+
+        val effectiveWeekKey = currentWeekKey.ifBlank { TodayDungeonResolver.currentServerWeekKey(server) }
+        val waterfall = if (dataset != null) {
+            WaterfallPlannerEngine.compute(
+                tasks = tasksWithSubtasks,
+                accountStock = mergedStock,
+                weeklyBossStatuses = weeklyBossStatuses,
+                dataset = dataset,
+                server = server,
+                lang = lang,
+            )
+        } else null
+
+        val activeWeeklyCollected = weeklyBossStatuses.values
+            .filter { it.isCollectedThisWeek(effectiveWeekKey) }
+            .map { it.bossId }
+            .distinct()
+            .sorted()
+
+        val exportInventory = mergedStock
+            .filterValues { it > 0L }
+            .toSortedMap()
+
         val dto = PlanDocumentDto(
             format = "fyp-plan-v1",
             exportedAt = Instant.now().toString(),
-            tasks = tasksWithSubtasks.sortedBy { it.task.sortOrder }.map { tws ->
+            materialInventory = exportInventory.takeIf { it.isNotEmpty() },
+            weeklyBossCollected = activeWeeklyCollected.takeIf { it.isNotEmpty() },
+            tasks = tasksWithSubtasks.sortedWith(WaterfallPlannerEngine.WATERFALL_COMPARATOR).map { tws ->
                 val task = tws.task
                 val meta = task.parsedMeta()
                 val artIds = task.artifactSetIds()
-                val dynamicResin = if (dataset != null) {
-                    ResourceCalculatorEngine.computeRemainingGoalResin(
-                        task = task,
-                        subs = tws.sortedSubtasks,
-                        extraStock = extraStock,
-                        catalog = dataset.materials,
-                        currentWeekKey = currentWeekKey,
-                        lang = lang,
-                    ).totalRemainingResin
-                } else {
-                    task.estimatedResin
-                }
+                val dynamicResin = waterfall?.byTaskId?.get(task.id)?.resinSummary?.totalRemainingResin
+                    ?: task.estimatedResin
 
-                val hasMeaningfulSlots = meta.artifactSlots.any { it.state > 0 || it.desiredStat.isNotBlank() }
+                val normalizedSlots = meta.normalizedArtifactSlots()
+                val hasMeaningfulSlots = normalizedSlots.any { sl ->
+                    sl.state > 0 ||
+                        (ArtifactStatCatalog.fixedMainStatForSlot(sl.slot) == null && sl.mainStat.isNotBlank()) ||
+                        sl.desiredStat.isNotBlank()
+                }
+                val cleanSubStats = meta.artifactSubStats
+                    .mapNotNull { ArtifactStatCatalog.normalizeStatCode(it).ifBlank { null } }
+                    .distinct()
 
                 PlanTaskDto(
                     id = task.id.takeIf { it.isNotBlank() },
@@ -153,7 +194,8 @@ object PlanJsonCodec {
                     weaponBuild = if (task.characterId != null && task.weaponId != null) meta.weaponBuild else null,
                     artifactSetId = artIds.firstOrNull(),
                     artifactSetIds = artIds.takeIf { it.isNotEmpty() },
-                    artifactSlots = if (hasMeaningfulSlots) meta.normalizedArtifactSlots() else null,
+                    artifactSlots = if (hasMeaningfulSlots) normalizedSlots else null,
+                    artifactSubStats = cleanSubStats.takeIf { it.isNotEmpty() },
                     artifactNote = meta.artifactNote.takeIf { it.isNotBlank() },
                     currentLevel = meta.currentLevel?.coerceIn(1, 90),
                     targetLevel = meta.targetLevel?.coerceIn(1, 90),
@@ -167,8 +209,8 @@ object PlanJsonCodec {
                         val days = s.dungeonDays()
                         PlanSubtaskDto(
                             title = s.title,
-                            current = s.current.coerceAtLeast(0),
-                            target = s.target.coerceAtLeast(1),
+                            current = s.current.coerceAtLeast(0).toLong(),
+                            target = s.target.coerceAtLeast(1).toLong(),
                             done = s.done,
                             materialId = s.materialId?.takeIf { it.isNotBlank() },
                             dungeonDays = days.takeIf { it.isNotEmpty() },
@@ -214,9 +256,31 @@ object PlanJsonCodec {
         val materialsMap = dataset?.materials.orEmpty()
 
         val importedPairs = mutableListOf<Pair<PlannerTaskEntity, List<PlannerSubtaskEntity>>>()
+        val warehouseUpdates = linkedMapOf<String, Long>()
         val extraStocks = linkedMapOf<String, Int>()
         val skippedErrors = mutableListOf<String>()
         val warnings = mutableListOf<String>()
+
+        // Document-level Long-safe account warehouse (`materialInventory`)
+        (rootObj["materialInventory"] as? JsonObject)?.forEach { (rawKey, elem) ->
+            val prim = elem as? JsonPrimitive ?: return@forEach
+            val parsedQty = prim.longOrNull
+                ?: prim.doubleOrNull?.toLong()
+                ?: ResourceCalculatorEngine.parseShorthandLong(prim.content)
+                ?: return@forEach
+            val safeQty = parsedQty.coerceIn(0L, MAX_SAFE_LONG_STOCK)
+            val resolvedId = resolveMaterial(rawKey, rawKey, materialsMap)?.id
+                ?: rawKey.trim().takeIf { it.isNotBlank() && materialsMap.isEmpty() }
+            if (resolvedId != null) {
+                warehouseUpdates[resolvedId] = maxOf(warehouseUpdates[resolvedId] ?: 0L, safeQty)
+            }
+        }
+
+        // Document-level global weekly boss lock keys (`weeklyBossCollected`)
+        val weeklyCollectedKeys = (rootObj["weeklyBossCollected"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.ifBlank { null } }
+            ?.distinct()
+            .orEmpty()
 
         rawTasks.forEachIndexed { idx, taskElem ->
             val singleResult = runCatching {
@@ -231,6 +295,7 @@ object PlanJsonCodec {
                     materialsMap = materialsMap,
                     lang = lang,
                     travelerTwin = travelerTwin,
+                    warehouseUpdatesOut = warehouseUpdates,
                     extraStocksOut = extraStocks,
                     warningsOut = warnings,
                 )
@@ -248,7 +313,9 @@ object PlanJsonCodec {
 
         PlanImportOutcome(
             tasks = importedPairs,
+            accountWarehouseUpdates = warehouseUpdates,
             extraMaterialStocks = extraStocks,
+            weeklyBossCollectedKeys = weeklyCollectedKeys,
             skippedTaskErrors = skippedErrors,
             warnings = warnings,
         )
@@ -264,6 +331,7 @@ object PlanJsonCodec {
         materialsMap: Map<String, MaterialRecord>,
         lang: String,
         travelerTwin: String,
+        warehouseUpdatesOut: MutableMap<String, Long>,
         extraStocksOut: MutableMap<String, Int>,
         warningsOut: MutableList<String>,
     ): Pair<PlannerTaskEntity, List<PlannerSubtaskEntity>> {
@@ -313,13 +381,15 @@ object PlanJsonCodec {
             (listOfNotNull(t.artifactSetId?.trim()?.ifBlank { null }) + t.artifactSetIds.orEmpty().map { it.trim() }.filter { it.isNotBlank() }).distinct()
         }
 
-        // Resolve optional materialStocks overlay (ID or RU/EN material name -> owned count)
-        val resolvedStocks = linkedMapOf<String, Int>()
+        // Resolve optional materialStocks overlay (ID or RU/EN material name -> Long-safe owned count)
+        val resolvedStocks = linkedMapOf<String, Long>()
         t.materialStocks.orEmpty().forEach { (k, v) ->
-            val cleanQty = v.coerceAtLeast(0)
-            val mat = resolveMaterial(k, k, materialsMap)
-            if (mat != null) {
-                resolvedStocks[mat.id] = cleanQty
+            val cleanQty = v.coerceIn(0L, MAX_SAFE_LONG_STOCK)
+            val matId = resolveMaterial(k, k, materialsMap)?.id
+                ?: k.trim().takeIf { it.isNotBlank() && materialsMap.isEmpty() }
+            if (matId != null) {
+                resolvedStocks[matId] = cleanQty
+                warehouseUpdatesOut[matId] = maxOf(warehouseUpdatesOut[matId] ?: 0L, cleanQty)
             }
         }
 
@@ -371,6 +441,9 @@ object PlanJsonCodec {
             category == "artifacts" || artIdList.isNotEmpty() -> GoalMeta.defaultArtifactSlots()
             else -> emptyList()
         }
+        val normalizedArtSubStats = t.artifactSubStats.orEmpty()
+            .mapNotNull { ArtifactStatCatalog.normalizeStatCode(it).ifBlank { null } }
+            .distinct()
 
         val goalMeta = GoalMeta(
             currentLevel = safeCurLevel,
@@ -382,6 +455,7 @@ object PlanJsonCodec {
             targetTalents = safeTgtTalents,
             weaponBuild = safeWeaponBuild,
             artifactSlots = normalizedArtSlots,
+            artifactSubStats = normalizedArtSubStats,
             artifactNote = t.artifactNote?.trim().orEmpty(),
         )
 
@@ -503,9 +577,10 @@ object PlanJsonCodec {
                 val stock = mid?.let { resolvedStocks[it] }
                 if (mid != null && stock != null) {
                     matchedInSubs.add(mid)
+                    val stockInt = stock.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                     sub.copy(
-                        current = stock,
-                        done = stock >= sub.target,
+                        current = stockInt,
+                        done = stock >= sub.target.toLong(),
                         sortOrder = sIdx,
                     )
                 } else {
@@ -513,7 +588,7 @@ object PlanJsonCodec {
                 }
             }
             resolvedStocks.forEach { (mid, qty) ->
-                if (mid !in matchedInSubs) extraStocksOut[mid] = qty
+                if (mid !in matchedInSubs) extraStocksOut[mid] = qty.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             }
             stocked
         } else {
@@ -529,17 +604,22 @@ object PlanJsonCodec {
                         dataset.dungeons.materialDays[resolvedMatId].orEmpty()
                     else -> s.dungeonDays.orEmpty().filter { it in 1..7 }.distinct().sorted()
                 }
-                val tgt = (s.target ?: 1).coerceAtLeast(1)
+                val tgtLong = (s.target ?: 1L).coerceIn(1L, Int.MAX_VALUE.toLong())
+                val tgt = tgtLong.toInt()
                 val stockOverride = resolvedMatId?.let { resolvedStocks[it] }
                 if (resolvedMatId != null && stockOverride != null) matchedInSubs.add(resolvedMatId)
-                val rawCur = (s.current ?: 0).coerceAtLeast(0)
-                val cur = if (rawCur == 0 && stockOverride != null) stockOverride else rawCur
-                val isDone = (s.done == true) || cur >= tgt
+                val rawCurLong = (s.current ?: 0L).coerceIn(0L, MAX_SAFE_LONG_STOCK)
+                val effectiveCurLong = if (rawCurLong == 0L && stockOverride != null) stockOverride else rawCurLong
+                if (resolvedMatId != null && effectiveCurLong > 0L) {
+                    warehouseUpdatesOut[resolvedMatId] = maxOf(warehouseUpdatesOut[resolvedMatId] ?: 0L, effectiveCurLong)
+                }
+                val curInt = effectiveCurLong.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                val isDone = (s.done == true) || effectiveCurLong >= tgtLong
                 PlannerSubtaskEntity(
                     id = UUID.randomUUID().toString(),
                     taskId = taskId,
                     title = matchedMat?.localizedName(lang) ?: rawSubTitle,
-                    current = if (s.done == true && cur < tgt) tgt else cur,
+                    current = if (s.done == true && curInt < tgt) tgt else curInt,
                     target = tgt,
                     done = isDone,
                     materialId = resolvedMatId,
@@ -549,7 +629,7 @@ object PlanJsonCodec {
                 )
             }
             resolvedStocks.forEach { (mid, qty) ->
-                if (mid !in matchedInSubs) extraStocksOut[mid] = qty
+                if (mid !in matchedInSubs) extraStocksOut[mid] = qty.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             }
             parsedSubs
         }

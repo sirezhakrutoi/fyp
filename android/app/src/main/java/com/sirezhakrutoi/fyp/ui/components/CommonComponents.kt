@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -606,3 +607,201 @@ fun FypSevenElementLoadingScreen(
         }
     }
 }
+
+/**
+ * Shared material info sheet used across Plan, Calculator, and Archive.
+ * For World/Weekly Boss drops, displays a clickable Boss card jumping straight to the Boss detail page in Archive.
+ */
+@Composable
+fun MaterialSourceModal(
+    material: com.sirezhakrutoi.fyp.data.model.MaterialRecord,
+    dataset: com.sirezhakrutoi.fyp.data.model.LoadedDataset,
+    accountOwned: Long?,
+    serverDay: Int,
+    lang: String,
+    onDismiss: () -> Unit,
+    onOpenBoss: (String) -> Unit,
+    onEditStock: (() -> Unit)? = null,
+    requiredLabel: String? = null,
+) {
+    val ru = lang == "ru"
+    val boss = remember(material.id, dataset.bosses) { dataset.findBossByMaterialId(material.id) }
+    val days = remember(material.id, dataset.dungeons) {
+        dataset.dungeons.materialDays[material.id]?.takeIf { it.isNotEmpty() } ?: material.days
+    }
+    val farmableToday = days.isNotEmpty() && (serverDay == 7 || serverDay in days)
+    val cleanDungeon = com.sirezhakrutoi.fyp.domain.TodayDungeonResolver.cleanDungeonName(material.localizedDungeon(lang))
+    val categoryLabel = when (material.category) {
+        "boss" -> if (ru) "Материал мирового босса" else "World Boss Material"
+        "weekly" -> if (ru) "Материал еженедельного босса" else "Weekly Boss Material"
+        "book" -> if (ru) "Книга талантов" else "Talent Book"
+        "weapon" -> if (ru) "Возвышение оружия" else "Weapon Ascension"
+        "gem" -> if (ru) "Драгоценный камень возвышения" else "Ascension Gem"
+        "local" -> if (ru) "Диковинка региона" else "Local Specialty"
+        "common" -> if (ru) "Дроп с обычных врагов" else "Enemy Drop"
+        "exp" -> if (ru) "Опыт персонажа" else "Character EXP"
+        "weapon_exp" -> if (ru) "Опыт оружия" else "Weapon EXP"
+        "currency" -> if (ru) "Игровая валюта" else "Currency"
+        "crown" -> if (ru) "Корона прозрения" else "Crown of Insight"
+        else -> if (ru) "Материал прокачки" else "Upgrade Material"
+    }
+
+    FypGameModal(
+        title = material.localizedName(lang),
+        subtitle = categoryLabel,
+        onDismiss = onDismiss,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            RarityPortrait(
+                imageUrl = material.iconUrl,
+                rarity = material.rarity,
+                contentDescription = material.localizedName(lang),
+                size = 54.dp,
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "${material.rarity}★ · $categoryLabel",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = FypColors.Gold,
+                )
+                if (!requiredLabel.isNullOrBlank()) {
+                    Text(
+                        text = requiredLabel,
+                        style = MaterialTheme.typography.titleSmall.tnum().copy(fontWeight = FontWeight.SemiBold),
+                        color = FypColors.TextPrimary,
+                    )
+                }
+                if (accountOwned != null) {
+                    Text(
+                        text = if (ru) {
+                            "На складе аккаунта: ${com.sirezhakrutoi.fyp.domain.ResourceCalculatorEngine.formatCompactLong(accountOwned, lang)}"
+                        } else {
+                            "Account stock: ${com.sirezhakrutoi.fyp.domain.ResourceCalculatorEngine.formatCompactLong(accountOwned, lang)}"
+                        },
+                        style = MaterialTheme.typography.bodySmall.tnum(),
+                        color = FypColors.TextSecondary,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        if (boss != null) {
+            val bossCatLabel = when (boss.category) {
+                "weekly" -> if (ru) "Еженедельный босс" else "Weekly Boss"
+                "local_legend" -> if (ru) "Местная легенда" else "Local Legend"
+                else -> if (ru) "Мировой босс" else "World Boss"
+            }
+            Surface(
+                shape = RoundedCornerShape(FypDimens.RadiusCard),
+                color = FypColors.Surface,
+                border = BorderStroke(1.dp, FypColors.Gold.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        onDismiss()
+                        onOpenBoss(boss.id)
+                    },
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    RarityPortrait(
+                        imageUrl = boss.iconUrl,
+                        rarity = 5,
+                        contentDescription = boss.localizedName(lang),
+                        size = 48.dp,
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = boss.localizedName(lang),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = FypColors.TextPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = bossCatLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FypColors.Gold,
+                        )
+                        Text(
+                            text = if (ru) "Нажмите, чтобы открыть карточку в Архиве" else "Tap to view in Archive",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FypColors.TextMuted,
+                        )
+                    }
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = FypColors.Gold,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            FypParchmentButton(
+                text = if (ru) "Открыть босса в Архиве" else "Open Boss in Archive",
+                onClick = {
+                    onDismiss()
+                    onOpenBoss(boss.id)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            val sourceText = when {
+                days.isNotEmpty() -> {
+                    val daysText = com.sirezhakrutoi.fyp.domain.TodayDungeonResolver.formatDaysShort(days, lang)
+                    buildString {
+                        if (cleanDungeon.isNotBlank()) append("$cleanDungeon\n")
+                        append(if (ru) "Дни подземелья: $daysText" else "Domain days: $daysText")
+                        if (farmableToday) append(if (ru) " (доступно сегодня)" else " (available today)")
+                    }
+                }
+                cleanDungeon.isNotBlank() -> cleanDungeon
+                material.category == "currency" -> if (ru) "Артерии земли (Цветки богатства), задания, события и бездна." else "Ley Line Outcrops (Blossoms of Wealth), quests, events."
+                material.category == "exp" -> if (ru) "Артерии земли (Цветки озарения), события и боевой пропуск." else "Ley Line Outcrops (Blossoms of Revelation), events, Battle Pass."
+                material.category == "local" -> if (ru) "Собирается в открытом мире (обновляется каждые 48 часов)." else "Gathered in the open world (respawns every 48 hours)."
+                material.category == "common" -> if (ru) "Выпадает с врагов открытого мира, перекрафчивается 3:1 в алхимии." else "Dropped by open-world enemies; craftable 3:1 at Alchemy."
+                material.category == "gem" -> if (ru) "Мировые и еженедельные боссы, алхимия 3:1 и Пыль Азота." else "World & Weekly Bosses, 3:1 Alchemy, Dust of Azoth."
+                material.category == "crown" -> if (ru) "Крупные события версий и системы подношений регионов." else "Flagship events and regional offering systems."
+                material.category == "boss" -> if (ru) "Выпадает с мирового босса (40 смолы)." else "Dropped by World Boss (40 Resin)."
+                material.category == "weekly" -> if (ru) "Выпадает с еженедельного босса (30/60 смолы, сброс в понедельник)." else "Dropped by Weekly Boss (30/60 Resin, resets Monday)."
+                else -> if (ru) "Добывается в игре и на алхимическом верстаке." else "Obtained in-game or via Crafting Bench."
+            }
+            Surface(
+                shape = RoundedCornerShape(FypDimens.RadiusControl),
+                color = FypColors.Surface,
+                border = BorderStroke(1.dp, if (farmableToday) FypColors.SemOk.copy(alpha = 0.55f) else FypColors.BorderSubtle),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = sourceText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FypColors.TextSecondary,
+                    modifier = Modifier.padding(10.dp),
+                )
+            }
+        }
+
+        if (onEditStock != null) {
+            Spacer(Modifier.height(10.dp))
+            FypOutlinedButton(
+                text = if (ru) "Изменить остаток на складе" else "Edit Account Stock",
+                onClick = {
+                    onDismiss()
+                    onEditStock()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+

@@ -60,6 +60,7 @@ import com.sirezhakrutoi.fyp.ui.components.FypOutlinedButton
 import com.sirezhakrutoi.fyp.ui.components.FypParchmentButton
 import com.sirezhakrutoi.fyp.ui.components.FypSegmentBar
 import com.sirezhakrutoi.fyp.ui.components.MaterialRarityTile
+import com.sirezhakrutoi.fyp.ui.components.MaterialSourceModal
 import com.sirezhakrutoi.fyp.ui.components.RarityPortrait
 import com.sirezhakrutoi.fyp.ui.theme.FypColors
 import com.sirezhakrutoi.fyp.ui.theme.FypDimens
@@ -74,8 +75,10 @@ fun CalculatorScreen(vm: FypViewModel) {
     val traveler by vm.travelerProfile.collectAsState()
     val cfg by vm.calcConfig.collectAsState()
     val accChars by vm.accountCharacters.collectAsState()
+    val accountStock by vm.materialInventory.collectAsState()
     val lang = settings.language
     val ru = lang == "ru"
+    val serverDay = remember(settings.server) { TodayDungeonResolver.currentServerDayOfWeek(settings.server) }
 
     val chars = remember(ds, lang, settings.showBeta, traveler.twin) {
         filterSelectedTravelerTwin(ds.characters(lang, settings.showBeta), traveler)
@@ -126,8 +129,8 @@ fun CalculatorScreen(vm: FypViewModel) {
     var inspectedMaterial by remember { mutableStateOf<CalculatorMaterialNeed?>(null) }
     var levelEditorTarget by remember { mutableStateOf<Boolean?>(null) } // false = current, true = target
     var moraOwnedInput by remember { mutableStateOf("") }
-    val parsedOwnedMora = remember(moraOwnedInput) {
-        ResourceCalculatorEngine.parseShorthandNumber(moraOwnedInput) ?: 0
+    val parsedOwnedMora: Long = remember(moraOwnedInput) {
+        ResourceCalculatorEngine.parseShorthandLong(moraOwnedInput) ?: 0L
     }
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale("ru", "RU")) }
 
@@ -456,9 +459,9 @@ fun CalculatorScreen(vm: FypViewModel) {
             // Calculation output: Resin, Mora (with shorthand k/m stock input & Ley Line estimate), EXP books, Materials grid + Add Goal CTA
             if (calcResult != null) {
                 item {
-                    val missingMoraLive = (calcResult.totalMora - parsedOwnedMora).coerceAtLeast(0)
+                    val missingMoraLive = (calcResult.totalMora.toLong() - parsedOwnedMora).coerceAtLeast(0L)
                     val fullMoraResin = if (calcResult.totalMora > 0) kotlin.math.ceil(calcResult.totalMora / 60_000.0).toInt() * 20 else 0
-                    val missingMoraResin = if (missingMoraLive > 0) kotlin.math.ceil(missingMoraLive / 60_000.0).toInt() * 20 else 0
+                    val missingMoraResin = if (missingMoraLive > 0L) kotlin.math.ceil(missingMoraLive / 60_000.0).toInt() * 20 else 0
                     val adjustedResin = (calcResult.estimatedResin - fullMoraResin + missingMoraResin).coerceAtLeast(0)
                     val adjustedDays = if (adjustedResin > 0) kotlin.math.ceil(adjustedResin / 180.0).toInt().coerceAtLeast(1) else 0
                     val moraMat = ds.materials[ResourceCalculatorEngine.MORA_ID]
@@ -479,13 +482,13 @@ fun CalculatorScreen(vm: FypViewModel) {
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(if (ru) "Мора" else "Mora", style = MaterialTheme.typography.labelSmall, color = FypColors.TextMuted)
                                 Text(
-                                    text = if (parsedOwnedMora > 0) {
+                                    text = if (parsedOwnedMora > 0L) {
                                         "${numFmt.format(missingMoraLive)} / ${numFmt.format(calcResult.totalMora)}"
                                     } else {
                                         numFmt.format(calcResult.totalMora)
                                     },
                                     style = MaterialTheme.typography.titleSmall.tnum(),
-                                    color = if (missingMoraLive == 0 && calcResult.totalMora > 0) FypColors.SemOk else FypColors.TextPrimary,
+                                    color = if (missingMoraLive == 0L && calcResult.totalMora > 0) FypColors.SemOk else FypColors.TextPrimary,
                                 )
                                 if (missingMoraResin > 0) {
                                     Text(
@@ -525,7 +528,7 @@ fun CalculatorScreen(vm: FypViewModel) {
                                     modifier = Modifier.weight(1f),
                                 )
                             }
-                            if (moraOwnedInput.isNotBlank() && parsedOwnedMora > 0) {
+                            if (moraOwnedInput.isNotBlank() && parsedOwnedMora > 0L) {
                                 Text(
                                     text = "= ${numFmt.format(parsedOwnedMora)} ${if (ru) "Моры учтено" else "Mora applied"}",
                                     style = MaterialTheme.typography.labelSmall.tnum(),
@@ -574,7 +577,7 @@ fun CalculatorScreen(vm: FypViewModel) {
                         FypParchmentButton(
                             text = if (ru) "Добавить цель в планировщик" else "Add Goal to Planner",
                             icon = Icons.Rounded.Add,
-                            onClick = { vm.addCalculationToPlanner(initialOwnedMora = parsedOwnedMora) },
+                            onClick = { vm.addCalculationToPlanner(initialOwnedMora = parsedOwnedMora.takeIf { it > 0L }) },
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -593,9 +596,9 @@ fun CalculatorScreen(vm: FypViewModel) {
                                 category = "currency",
                                 iconUrl = m?.iconUrl ?: "https://gi.yatta.moe/assets/UI/UI_ItemIcon_202.png",
                                 requiredTotal = calcResult.totalMora,
-                                ownedDirect = parsedOwnedMora,
+                                ownedDirect = parsedOwnedMora.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                                 craftedFromLower = 0,
-                                missingAfterAlchemy = (calcResult.totalMora - parsedOwnedMora).coerceAtLeast(0),
+                                missingAfterAlchemy = (calcResult.totalMora.toLong() - parsedOwnedMora).coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                                 days = emptyList(),
                                 dungeonName = if (ru) "Артерии земли (цветы богатства)" else "Blossom of Wealth (Ley Line)",
                             ),
@@ -691,34 +694,45 @@ fun CalculatorScreen(vm: FypViewModel) {
         }
     }
 
-    // Material Info Modal (shows full name, required count & clean availability days)
+    // Material Info Modal (uses shared MaterialSourceModal -> clickable Boss card jumping straight to Archive!)
     inspectedMaterial?.let { need ->
-        val daysStr = TodayDungeonResolver.formatDaysShort(need.days, lang)
-        val cleanDungeon = TodayDungeonResolver.cleanDungeonName(need.dungeonName)
-        FypGameModal(
-            title = need.name,
-            subtitle = when {
-                daysStr.isNotBlank() && cleanDungeon.isNotBlank() -> "$daysStr · $cleanDungeon"
-                daysStr.isNotBlank() -> daysStr
-                else -> null
-            },
-            onDismiss = { inspectedMaterial = null },
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RarityPortrait(need.iconUrl, need.rarity, need.name, size = 52.dp)
-                Spacer(Modifier.width(12.dp))
-                Column {
+        val dbMat = ds.materials[need.materialId]
+        val reqLabel = if (need.materialId == ResourceCalculatorEngine.MORA_ID) {
+            if (ru) "Нужно по расчёту: ${numFmt.format(need.requiredTotal)}"
+            else "Calculated need: ${numFmt.format(need.requiredTotal)}"
+        } else {
+            if (ru) "Нужно по расчёту: ×${need.requiredTotal}" else "Calculated need: ×${need.requiredTotal}"
+        }
+        if (dbMat != null) {
+            MaterialSourceModal(
+                material = dbMat,
+                dataset = ds,
+                accountOwned = accountStock[dbMat.id],
+                serverDay = serverDay,
+                lang = lang,
+                onDismiss = { inspectedMaterial = null },
+                onOpenBoss = { bossId -> vm.openBossInArchive(bossId) },
+                requiredLabel = reqLabel,
+            )
+        } else {
+            val daysStr = TodayDungeonResolver.formatDaysShort(need.days, lang)
+            val cleanDungeon = TodayDungeonResolver.cleanDungeonName(need.dungeonName)
+            FypGameModal(
+                title = need.name,
+                subtitle = when {
+                    daysStr.isNotBlank() && cleanDungeon.isNotBlank() -> "$daysStr · $cleanDungeon"
+                    daysStr.isNotBlank() -> daysStr
+                    else -> null
+                },
+                onDismiss = { inspectedMaterial = null },
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RarityPortrait(need.iconUrl, need.rarity, need.name, size = 52.dp)
+                    Spacer(Modifier.width(12.dp))
                     Text(
-                        text = if (ru) "Нужно всего: ×${need.requiredTotal}" else "Required total: ×${need.requiredTotal}",
+                        text = reqLabel,
                         style = MaterialTheme.typography.titleSmall.tnum(),
                         color = FypColors.Gold,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = if (ru) "Учёт своих остатков и автоалхимия 3:1 доступны после добавления цели в «План»."
-                        else "Track your real stock and 3:1 auto-alchemy inside the goal in Planner.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = FypColors.TextSecondary,
                     )
                 }
             }

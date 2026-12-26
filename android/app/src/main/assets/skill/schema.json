@@ -13,6 +13,19 @@
       "type": "string",
       "description": "Optional ISO-8601 UTC timestamp"
     },
+    "materialInventory": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "description": "Optional unified account-wide warehouse stock keyed by Yatta material ID or official RU/EN material name (e.g. {\"202\": 4100000, \"104003\": 320, \"104002\": 180, \"104001\": 50}). Cascades top-down across goals by priority P1->P4."
+    },
+    "weeklyBossCollected": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Optional list of weekly boss IDs already collected this week (auto-resets Monday 04:00 server time)"
+    },
     "tasks": {
       "type": "array",
       "minItems": 1,
@@ -70,7 +83,7 @@
           "weaponBuild": {
             "type": "object",
             "additionalProperties": false,
-            "description": "Optional upgrade settings for a weapon attached to a character goal",
+            "description": "Optional upgrade settings for a weapon attached to a character goal (renders collapsible nested weapon panel when needsUpgrade=true)",
             "properties": {
               "needsUpgrade": {
                 "type": "boolean",
@@ -116,16 +129,24 @@
             "items": { "type": "string" },
             "description": "Optional official RU or EN artifact set names (1 for 4pc, 2 for 2pc+2pc)"
           },
+          "artifactSubStats": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["CRIT_RATE", "CRIT_DMG", "ATK%", "HP%", "DEF%", "ER%", "EM"]
+            },
+            "description": "Optional priority substats list using canonical stat codes"
+          },
           "artifactNote": {
             "type": "string",
             "maxLength": 300,
-            "description": "Short desired mainstats/substats note for artifact checklist"
+            "description": "Optional short note for artifact checklist (e.g. ER breakpoint)"
           },
           "artifactSlots": {
             "type": "array",
             "minItems": 1,
             "maxItems": 5,
-            "description": "Optional 5-slot artifact progress checklist (flower/plume/sands/goblet/circlet)",
+            "description": "Optional 5-slot artifact progress checklist (flower=HP, plume=ATK, sands/goblet/circlet with structured mainStat)",
             "items": {
               "type": "object",
               "required": ["slot"],
@@ -142,10 +163,20 @@
                   "default": 0,
                   "description": "0 = missing, 1 = temporary/improvable (?), 2 = good piece (check)"
                 },
+                "mainStat": {
+                  "type": "string",
+                  "enum": [
+                    "", "HP", "ATK", "HP%", "ATK%", "DEF%", "EM", "ER%",
+                    "PYRO_DMG", "HYDRO_DMG", "ELECTRO_DMG", "CRYO_DMG",
+                    "ANEMO_DMG", "GEO_DMG", "DENDRO_DMG", "PHYS_DMG",
+                    "CRIT_RATE", "CRIT_DMG", "HEAL_BONUS"
+                  ],
+                  "description": "Structured mainstat code (flower=HP, plume=ATK; sands/goblet/circlet from dropdown options)"
+                },
                 "desiredStat": {
                   "type": "string",
                   "maxLength": 40,
-                  "description": "Short desired mainstat/substat for this slot (e.g. ATK%, Cryo DMG, CRIT Rate)"
+                  "description": "Legacy v1.0.3 free-text fallback; prefer structured mainStat"
                 }
               }
             }
@@ -196,16 +227,16 @@
               "type": "integer",
               "minimum": 0
             },
-            "description": "Optional owned stock overlay keyed by Yatta material ID or official RU/EN material name (e.g. {\"Мора\": 4000000, \"104343\": 12})"
+            "description": "Optional per-task owned stock overlay (merged into unified account warehouse on import; prefer top-level materialInventory)"
           },
           "estimatedResin": {
             "type": "integer",
             "minimum": 0,
-            "description": "Optional resin estimate for exports; AI should omit this on characters/weapons so FYP computes live resin automatically"
+            "description": "Optional resin estimate for exports; AI should omit this on characters/weapons so FYP computes live Waterfall resin automatically"
           },
           "subtasks": {
             "type": "array",
-            "description": "Checklist steps. Strictly OMIT on characters/weapons so FYP auto-calculates exact DB materials; use for personal/content/optional artifact run steps.",
+            "description": "Checklist steps. Strictly OMIT on characters, weapons, and artifacts so FYP uses built-in DB materials & 5-slot artifact checklist; use only for personal/content checklists.",
             "items": {
               "type": "object",
               "required": ["title"],

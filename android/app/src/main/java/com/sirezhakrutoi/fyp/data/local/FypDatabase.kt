@@ -11,6 +11,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         PlannerTaskEntity::class,
         PlannerSubtaskEntity::class,
+        MaterialInventoryEntity::class,
+        WeeklyBossStatusEntity::class,
         InventoryMaterialEntity::class,
         AccountCharacterEntity::class,
         AccountWeaponEntity::class,
@@ -20,7 +22,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BannerPityStateEntity::class,
         RedeemedCodeEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class FypDatabase : RoomDatabase() {
@@ -48,6 +50,50 @@ abstract class FypDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Lossless v3 -> v4 migration:
+         *  - Creates unified account-wide `material_inventory` (materialId -> ownedCount) and migrates
+         *    existing user stock from BOTH legacy `inventory_materials` and `planner_subtasks.current`
+         *    using MAX so zero user-entered progress is lost.
+         *  - Creates global `weekly_boss_status` (bossId -> collectedWeekKey) for shared weekly boss locks.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `material_inventory` (
+                        `materialId` TEXT NOT NULL,
+                        `ownedCount` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`materialId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `material_inventory` (`materialId`, `ownedCount`)
+                    SELECT `materialId`, MAX(`qty`) FROM (
+                        SELECT `materialId`, `count` AS `qty`
+                        FROM `inventory_materials`
+                        WHERE `materialId` IS NOT NULL AND `materialId` != '' AND `count` > 0
+                        UNION ALL
+                        SELECT `materialId`, `current` AS `qty`
+                        FROM `planner_subtasks`
+                        WHERE `materialId` IS NOT NULL AND `materialId` != '' AND `current` > 0
+                    ) GROUP BY `materialId`
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `weekly_boss_status` (
+                        `bossId` TEXT NOT NULL,
+                        `collectedWeekKey` TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY(`bossId`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): FypDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -55,7 +101,7 @@ abstract class FypDatabase : RoomDatabase() {
                     FypDatabase::class.java,
                     "fyp_local.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

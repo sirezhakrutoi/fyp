@@ -355,4 +355,28 @@ data class LoadedDataset(
 
     fun artifactSetById(id: String?): ArtifactSetRecord? =
         if (id.isNullOrBlank()) null else artifactSets.firstOrNull { it.id == id || it.goodKey.equals(id, true) }
+
+    /**
+     * Resolves the exact World or Weekly Boss in Archive that drops [materialId].
+     * Strictly scoped to `boss` and `weekly` material categories so shared elemental gems don't mislink.
+     */
+    fun findBossByMaterialId(materialId: String): BossGuideRecord? {
+        val mat = materials[materialId]
+        val cat = mat?.category
+        if (cat != null && cat !in setOf("boss", "weekly")) return null
+        val preferredBossCat = when (cat) {
+            "weekly" -> "weekly"
+            "boss" -> "world"
+            else -> null
+        }
+        return bosses.firstOrNull { b ->
+            (preferredBossCat == null || b.category == preferredBossCat) && materialId in b.dropMaterialIds
+        } ?: bosses.firstOrNull { b ->
+            b.category in setOf("weekly", "world") && materialId in b.dropMaterialIds
+        }
+    }
+
+    /** Stable global boss key for Weekly Boss lock table (falls back safely to "mat:<id>" if boss isn't in DB). */
+    fun weeklyBossKeyForMaterial(materialId: String): String =
+        findBossByMaterialId(materialId)?.id ?: "mat:$materialId"
 }

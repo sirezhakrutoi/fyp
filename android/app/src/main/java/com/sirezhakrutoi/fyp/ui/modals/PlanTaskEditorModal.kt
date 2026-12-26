@@ -181,13 +181,6 @@ fun PlanTaskEditorModal(
     var weaponTgtAscended by remember { mutableStateOf(existingMeta.weaponBuild?.targetAscended ?: false) }
 
     var artifactNote by remember { mutableStateOf(existingMeta.artifactNote) }
-    var artifactRunsTarget by remember {
-        mutableStateOf(
-            if (existing?.task?.category == "artifacts") {
-                existing.sortedSubtasks.firstOrNull()?.target?.toString() ?: "0"
-            } else "0",
-        )
-    }
     var calcMaterialsDirty by remember { mutableStateOf(existing == null) }
 
     // Manual / Custom subtasks (preserve sourceGroup and weeklyCollectedWeekKey!)
@@ -336,33 +329,7 @@ fun PlanTaskEditorModal(
                 }
                 wCalc.estimatedResin to subs
             }
-            else -> {
-                val runs = (artifactRunsTarget.toIntOrNull() ?: 0).coerceIn(0, 500)
-                if (runs <= 0) {
-                    0 to emptyList()
-                } else {
-                    val resin = runs * 20
-                    val setNames = selectedArtifactIds.mapNotNull { dataset.artifactSetById(it)?.localizedName(lang) }
-                    val stepTitle = if (setNames.isNotEmpty()) {
-                        if (ru) "Заходы в данж: ${setNames.joinToString(" + ")}" else "Domain runs: ${setNames.joinToString(" + ")}"
-                    } else {
-                        if (ru) "Заходы в данж артефактов" else "Artifact domain runs"
-                    }
-                    val prev = existing?.sortedSubtasks?.firstOrNull()
-                    resin to listOf(
-                        PlannerSubtaskEntity(
-                            id = prev?.id ?: UUID.randomUUID().toString(),
-                            taskId = existing?.task?.id ?: "",
-                            title = stepTitle,
-                            current = prev?.current ?: 0,
-                            target = runs,
-                            done = prev?.done ?: false,
-                            materialId = null,
-                            sortOrder = 0,
-                        ),
-                    )
-                }
-            }
+            else -> 0 to emptyList()
         }
     }
 
@@ -620,7 +587,7 @@ fun PlanTaskEditorModal(
                 }
 
                 else -> {
-                    // Standalone Artifact Set Goal (5-slot interactive checklist + optional domain runs target)
+                    // Standalone Artifact Set Goal (5-slot interactive checklist — mainstats/substats configured cleanly on card)
                     Text(
                         text = if (ru) "Выберите сет артефактов (1 для 4 кусков или 2 для 2+2)" else "Pick artifact set (1 for 4pc or 2 for 2+2)",
                         style = MaterialTheme.typography.labelMedium,
@@ -640,31 +607,20 @@ fun PlanTaskEditorModal(
                         onValueChange = { artifactNote = it },
                         label = {
                             Text(
-                                if (ru) "Желаемые мейнстаты/сабстаты (напр. Часы АТК%, Кубок Крио, КШ/КУ)"
-                                else "Desired main/substats (e.g. ATK% Sands, Cryo Goblet, CRIT)",
+                                if (ru) "Заметка по артефактам (опционально)"
+                                else "Artifact note (optional)",
                             )
                         },
                         singleLine = true,
                         colors = fieldColors,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = artifactRunsTarget,
-                        onValueChange = {
-                            artifactRunsTarget = it.filter { ch -> ch.isDigit() }.take(3)
-                            calcMaterialsDirty = true
-                        },
-                        label = {
-                            Text(
-                                if (ru) "Заходов в данж (опционально; 0 = чеклист 5 слотов)"
-                                else "Domain runs target (optional; 0 = 5-slot checklist)",
-                            )
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth(),
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (ru) "Мейнстаты и приоритет сабстатов выбираются из списка прямо в карточке («Статы»)."
+                        else "Mainstats and substats are picked from structured dropdowns directly on the card ('Stats').",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FypColors.TextMuted,
                     )
                 }
             }
@@ -699,7 +655,7 @@ fun PlanTaskEditorModal(
                 val (estResin, previewSubs) = remember(
                     gameSubMode, selectedCharId, selectedWeaponId, selectedArtifactIds.toList(),
                     curLevel, curAscended, tgtLevel, tgtAscended, curT1, curT2, curT3, tgtT1, tgtT2, tgtT3,
-                    includeWeaponMats, weaponCurLevel, weaponCurAscended, weaponTgtLevel, weaponTgtAscended, artifactRunsTarget,
+                    includeWeaponMats, weaponCurLevel, weaponCurAscended, weaponTgtLevel, weaponTgtAscended,
                 ) { previewGameBuild() }
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -962,6 +918,7 @@ fun PlanTaskEditorModal(
                         targetTalents = if (gameSubMode == 0) listOf(tgtT1, tgtT2, tgtT3) else null,
                         weaponBuild = savedWeaponBuild,
                         artifactSlots = savedSlots,
+                        artifactSubStats = if (hasArtifactChecklist) existingMeta.artifactSubStats else emptyList(),
                         artifactNote = if (hasArtifactChecklist) artifactNote.trim() else "",
                     )
 

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -44,6 +45,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -67,6 +69,7 @@ import com.sirezhakrutoi.fyp.data.model.CharacterRecord
 import com.sirezhakrutoi.fyp.data.model.KqmGuideRecord
 import com.sirezhakrutoi.fyp.data.model.KqmNamedItem
 import com.sirezhakrutoi.fyp.data.model.LoadedDataset
+import com.sirezhakrutoi.fyp.data.model.MaterialRecord
 import com.sirezhakrutoi.fyp.data.model.WeaponRecord
 import com.sirezhakrutoi.fyp.domain.ExternalLinksHelper
 import com.sirezhakrutoi.fyp.domain.LlmCopyFormatter
@@ -77,6 +80,7 @@ import com.sirezhakrutoi.fyp.ui.components.FypGameModal
 import com.sirezhakrutoi.fyp.ui.components.FypOutlinedButton
 import com.sirezhakrutoi.fyp.ui.components.FypParchmentButton
 import com.sirezhakrutoi.fyp.ui.components.FypSegmentBar
+import com.sirezhakrutoi.fyp.ui.components.MaterialSourceModal
 import com.sirezhakrutoi.fyp.ui.components.RarityPortrait
 import com.sirezhakrutoi.fyp.ui.theme.FypColors
 import com.sirezhakrutoi.fyp.ui.theme.FypDimens
@@ -106,6 +110,8 @@ fun ArchiveScreen(vm: FypViewModel) {
     val ds by vm.dataset.collectAsState()
     val settings by vm.settings.collectAsState()
     val traveler by vm.travelerProfile.collectAsState()
+    val accountStock by vm.materialInventory.collectAsState()
+    val pendingBossId by vm.pendingArchiveBossId.collectAsState()
     val lang = settings.language
     val ru = lang == "ru"
 
@@ -120,9 +126,22 @@ fun ArchiveScreen(vm: FypViewModel) {
     var selectedWeaponId by remember { mutableStateOf<String?>(null) }
     var selectedBossId by remember { mutableStateOf<String?>(null) }
 
+    // Deep-link directly to a specific Boss page when jumped from Plan / Calculator / Character materials!
+    LaunchedEffect(pendingBossId) {
+        val bid = pendingBossId
+        if (!bid.isNullOrBlank()) {
+            topSegment = 2
+            selectedCharId = null
+            selectedWeaponId = null
+            selectedBossId = bid
+            vm.consumePendingArchiveBossId()
+        }
+    }
+
     val allChars = remember(ds, lang, settings.showBeta) { ds.characters(lang, settings.showBeta) }
     val chars = remember(allChars, traveler.twin) { filterSelectedTravelerTwin(allChars, traveler) }
     val weapons = remember(ds, lang, settings.showBeta) { ds.weapons(lang, settings.showBeta) }
+    val serverDay = remember(settings.server) { TodayDungeonResolver.currentServerDayOfWeek(settings.server) }
 
     BackHandler(enabled = selectedCharId != null || selectedWeaponId != null || selectedBossId != null || searchQuery.isNotEmpty()) {
         when {
@@ -142,11 +161,19 @@ fun ArchiveScreen(vm: FypViewModel) {
             character = activeChar,
             displayName = resolveArchiveCharName(activeChar, traveler, ru),
             dataset = ds,
+            accountStock = accountStock,
+            serverDay = serverDay,
             lang = lang,
             showBeta = settings.showBeta,
             browserMode = settings.linkBrowserMode,
             onBack = { selectedCharId = null },
             onOpenCalculator = { vm.openCharacterInCalculator(activeChar.id) },
+            onOpenBoss = { bossId ->
+                topSegment = 2
+                selectedCharId = null
+                selectedWeaponId = null
+                selectedBossId = bossId
+            },
             onToast = { vm.showMessage(it) },
         )
         return
@@ -589,11 +616,14 @@ private fun CharacterDetailView(
     character: CharacterRecord,
     displayName: String,
     dataset: LoadedDataset,
+    accountStock: Map<String, Long>,
+    serverDay: Int,
     lang: String,
     showBeta: Boolean,
     browserMode: String,
     onBack: () -> Unit,
     onOpenCalculator: () -> Unit,
+    onOpenBoss: (String) -> Unit,
     onToast: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -602,6 +632,7 @@ private fun CharacterDetailView(
     var innerTab by remember { mutableIntStateOf(0) } // 0=Скиллсет, 1=Гайд KQM, 2=Прокачка
     var scalingLevel by remember { mutableIntStateOf(10) }
     var previewCopyText by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var inspectedMaterial by remember { mutableStateOf<MaterialRecord?>(null) }
 
     val copyButtons = remember(effectiveChar, lang, displayName) {
         LlmCopyFormatter.characterButtons(effectiveChar, lang, displayNameOverride = displayName)
@@ -996,10 +1027,13 @@ private fun CharacterDetailView(
                                 matIds.forEach { mid ->
                                     val m = dataset.materials[mid]
                                     if (m != null) {
+                                        val linkedBoss = remember(m.id, dataset.bosses) { dataset.findBossByMaterialId(m.id) }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(vertical = 4.dp),
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { inspectedMaterial = m }
+                                                .padding(vertical = 5.dp, horizontal = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             RarityPortrait(m.iconUrl, m.rarity, m.localizedName(lang), size = 36.dp)
@@ -1011,7 +1045,15 @@ private fun CharacterDetailView(
                                                     color = FypColors.TextPrimary,
                                                 )
                                                 val daysStr = TodayDungeonResolver.formatDaysShort(m.days, lang)
-                                                if (daysStr.isNotBlank()) {
+                                                if (linkedBoss != null) {
+                                                    Text(
+                                                        text = linkedBoss.localizedName(lang),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = FypColors.Gold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                } else if (daysStr.isNotBlank()) {
                                                     val shortDungeon = TodayDungeonResolver.cleanDungeonName(m.localizedDungeon(lang))
                                                     Text(
                                                         text = if (shortDungeon.isNotBlank()) "$daysStr · $shortDungeon" else daysStr,
@@ -1021,6 +1063,14 @@ private fun CharacterDetailView(
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
                                                 }
+                                            }
+                                            if (linkedBoss != null) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ChevronRight,
+                                                    contentDescription = null,
+                                                    tint = FypColors.GoldMuted,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
                                             }
                                         }
                                     }
@@ -1038,6 +1088,18 @@ private fun CharacterDetailView(
                 }
             }
         }
+    }
+
+    inspectedMaterial?.let { mat ->
+        MaterialSourceModal(
+            material = mat,
+            dataset = dataset,
+            accountOwned = accountStock[mat.id],
+            serverDay = serverDay,
+            lang = lang,
+            onDismiss = { inspectedMaterial = null },
+            onOpenBoss = onOpenBoss,
+        )
     }
 
     previewCopyText?.let { (title, text) ->

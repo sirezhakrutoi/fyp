@@ -6,10 +6,12 @@ import com.sirezhakrutoi.fyp.data.local.AccountWeaponEntity
 import com.sirezhakrutoi.fyp.data.local.AppSettings
 import com.sirezhakrutoi.fyp.data.local.BannerPityStateEntity
 import com.sirezhakrutoi.fyp.data.local.InventoryMaterialEntity
+import com.sirezhakrutoi.fyp.data.local.MaterialInventoryEntity
 import com.sirezhakrutoi.fyp.data.local.PlannerSubtaskEntity
 import com.sirezhakrutoi.fyp.data.local.PlannerTaskEntity
 import com.sirezhakrutoi.fyp.data.local.RedeemedCodeEntity
 import com.sirezhakrutoi.fyp.data.local.TravelerProfileEntity
+import com.sirezhakrutoi.fyp.data.local.WeeklyBossStatusEntity
 import com.sirezhakrutoi.fyp.data.local.WishRecordEntity
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -19,11 +21,13 @@ import java.time.Instant
 @Serializable
 data class FullBackupPayload(
     val format: String = "fyp-backup-v1",
-    val appVersion: String = "1.0.3",
+    val appVersion: String = "1.0.4",
     val exportedAt: String = Instant.now().toString(),
     val settings: AppSettings = AppSettings(),
     val tasks: List<PlannerTaskEntity> = emptyList(),
     val subtasks: List<PlannerSubtaskEntity> = emptyList(),
+    val materialInventory: List<MaterialInventoryEntity> = emptyList(),
+    val weeklyBossStatuses: List<WeeklyBossStatusEntity> = emptyList(),
     val inventoryMaterials: List<InventoryMaterialEntity> = emptyList(),
     val accountCharacters: List<AccountCharacterEntity> = emptyList(),
     val accountWeapons: List<AccountWeaponEntity> = emptyList(),

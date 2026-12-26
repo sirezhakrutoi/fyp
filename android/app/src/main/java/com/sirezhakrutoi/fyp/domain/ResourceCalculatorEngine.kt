@@ -90,8 +90,14 @@ object ResourceCalculatorEngine {
     const val MORA_ID = "202"
     const val HERO_WIT_ID = "104003"
     const val ADVENTURER_EXP_ID = "104002"
+    const val WANDERER_ADVICE_ID = "104001"
     const val MYSTIC_ORE_ID = "104013"
     const val MASTERLESS_FORTUNA_ID = "masterless_stella_fortuna"
+
+    const val XP_HERO_WIT = 20_000L
+    const val XP_ADVENTURER = 5_000L
+    const val XP_WANDERER = 1_000L
+    val EXP_BOOK_IDS = setOf(HERO_WIT_ID, ADVENTURER_EXP_ID, WANDERER_ADVICE_ID)
 
     val ASCENSION_BOUNDARIES = setOf(20, 40, 50, 60, 70, 80)
 
@@ -528,10 +534,11 @@ object ResourceCalculatorEngine {
     }
 
     /**
-     * Parses human-friendly numbers with k/к/тыс and m/м/млн suffixes:
-     * e.g. "4m" -> 4_000_000, "4.5м" -> 4_500_000, "750k" -> 750_000, "1 250 000" -> 1_250_000.
+     * Parses human-friendly numbers with k/к/тыс and m/м/млн suffixes into a non-negative Long
+     * (prevents Int overflow on large Mora / XP sums):
+     * e.g. "4m" -> 4_000_000L, "4.5м" -> 4_500_000L, "750k" -> 750_000L, "1 250 000" -> 1_250_000L.
      */
-    fun parseShorthandNumber(raw: String): Int? {
+    fun parseShorthandLong(raw: String): Long? {
         val cleaned = raw.trim()
             .lowercase()
             .replace('\u00A0', ' ')
@@ -549,11 +556,9 @@ object ResourceCalculatorEngine {
         }
 
         val normalizedNum = if (multiplier > 1.0) {
-            // Decimal shorthand like "4.5m" or "4,5м"
             numPartRaw.replace(" ", "").replace(',', '.')
         } else {
             val noSpaces = numPartRaw.replace(" ", "")
-            // If commas/dots look like thousand separators (e.g. 1,250,000 or 4.500.000) strip them
             when {
                 Regex("^\\d{1,3}([.,]\\d{3})+$").matches(noSpaces) -> noSpaces.replace(".", "").replace(",", "")
                 else -> noSpaces.replace(',', '.')
@@ -563,28 +568,34 @@ object ResourceCalculatorEngine {
         val parsed = normalizedNum.toDoubleOrNull() ?: return null
         if (parsed.isNaN() || parsed.isInfinite() || parsed < 0.0) return null
         val scaled = kotlin.math.round(parsed * multiplier)
-        return scaled.coerceIn(0.0, Int.MAX_VALUE.toDouble()).toInt()
+        return scaled.coerceIn(0.0, 999_999_999_999.0).toLong()
     }
 
-    /** Formats large counts cleanly for compact tiles & badges (e.g. 4_500_000 -> "4.5m" / "4.5м", 750_000 -> "750k" / "750к"). */
-    fun formatCompactCount(value: Int, lang: String = "ru"): String {
-        val v = value.coerceAtLeast(0)
+    fun parseShorthandNumber(raw: String): Int? =
+        parseShorthandLong(raw)?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt()
+
+    /** Formats large Long counts cleanly for compact tiles & top bar (e.g. 4_100_000 -> "4.1м"/"4.1m", 750_000 -> "750к"/"750k"). */
+    fun formatCompactLong(value: Long, lang: String = "ru"): String {
+        val v = value.coerceAtLeast(0L)
         val mUnit = if (lang == "ru") "м" else "m"
         val kUnit = if (lang == "ru") "к" else "k"
         return when {
-            v >= 1_000_000 -> {
+            v >= 1_000_000L -> {
                 val m = v / 1_000_000.0
-                val s = if (v % 1_000_000 == 0) "${v / 1_000_000}" else String.format(java.util.Locale.US, "%.1f", m).removeSuffix(".0")
+                val s = if (v % 1_000_000L == 0L) "${v / 1_000_000L}" else String.format(java.util.Locale.US, "%.1f", m).removeSuffix(".0")
                 "$s$mUnit"
             }
-            v >= 10_000 -> {
+            v >= 10_000L -> {
                 val k = v / 1_000.0
-                val s = if (v % 1_000 == 0) "${v / 1_000}" else String.format(java.util.Locale.US, "%.1f", k).removeSuffix(".0")
+                val s = if (v % 1_000L == 0L) "${v / 1_000L}" else String.format(java.util.Locale.US, "%.1f", k).removeSuffix(".0")
                 "$s$kUnit"
             }
             else -> "$v"
         }
     }
+
+    fun formatCompactCount(value: Int, lang: String = "ru"): String =
+        formatCompactLong(value.toLong(), lang)
 
     fun isResinMaterialCategory(category: String): Boolean =
         category in setOf("book", "weapon", "boss", "weekly", "gem", "exp", "currency")

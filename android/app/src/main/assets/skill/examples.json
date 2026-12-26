@@ -1,8 +1,16 @@
 [
   {
-    "name": "Full Genshin build plan with auto-calculated materials, weapon upgrade, 5-slot artifacts & stocks (RU)",
+    "name": "Full Genshin Waterfall build plan with unified account warehouse, collapsible weapon, and structured artifact stats (RU)",
     "plan": {
       "format": "fyp-plan-v1",
+      "materialInventory": {
+        "Мора": 4100000,
+        "Опыт героя": 260,
+        "Опыт искателя приключений": 140,
+        "Опыт странника": 50,
+        "Философия о «Справедливости»": 14,
+        "Рог Фонтмера": 26
+      },
       "tasks": [
         {
           "id": "clorinde-build-90",
@@ -23,19 +31,15 @@
             "targetLevel": 90
           },
           "artifactSetNames": ["Фрагмент гармонической фантазии"],
-          "artifactNote": "КШ/КУ > АТК% > ВЭ",
+          "artifactSubStats": ["CRIT_RATE", "CRIT_DMG", "ATK%", "ER%"],
+          "artifactNote": "ВЭ 110–120%",
           "artifactSlots": [
-            { "slot": "flower", "state": 2 },
-            { "slot": "plume", "state": 2 },
-            { "slot": "sands", "state": 1, "desiredStat": "АТК%" },
-            { "slot": "goblet", "state": 0, "desiredStat": "Электро" },
-            { "slot": "circlet", "state": 1, "desiredStat": "КУ / КШ" }
-          ],
-          "materialStocks": {
-            "Мора": 3500000,
-            "Философия о «Справедливости»": 14,
-            "Рог Фонтмера": 26
-          }
+            { "slot": "flower", "state": 2, "mainStat": "HP" },
+            { "slot": "plume", "state": 2, "mainStat": "ATK" },
+            { "slot": "sands", "state": 1, "mainStat": "ATK%" },
+            { "slot": "goblet", "state": 0, "mainStat": "ELECTRO_DMG" },
+            { "slot": "circlet", "state": 1, "mainStat": "CRIT_DMG" }
+          ]
         },
         {
           "id": "cryo-traveler-talents-1-8-8",
@@ -79,7 +83,7 @@
     }
   },
   {
-    "name": "Character with ready weapon + standalone 5-slot artifact farm + personal note (EN)",
+    "name": "Character with ready weapon + standalone structured 5-slot artifact farm + personal note (EN)",
     "plan": {
       "format": "fyp-plan-v1",
       "tasks": [
@@ -106,13 +110,14 @@
           "priority": "P2",
           "category": "artifacts",
           "artifactSetNames": ["Marechaussee Hunter"],
-          "artifactNote": "CRIT DMG > HP% > ER 120%+",
+          "artifactSubStats": ["CRIT_DMG", "HP%", "ER%", "CRIT_RATE"],
+          "artifactNote": "ER 120%+",
           "artifactSlots": [
-            { "slot": "flower", "state": 2 },
-            { "slot": "plume", "state": 1 },
-            { "slot": "sands", "state": 0, "desiredStat": "HP%" },
-            { "slot": "goblet", "state": 0, "desiredStat": "Hydro / HP%" },
-            { "slot": "circlet", "state": 1, "desiredStat": "CRIT DMG" }
+            { "slot": "flower", "state": 2, "mainStat": "HP" },
+            { "slot": "plume", "state": 1, "mainStat": "ATK" },
+            { "slot": "sands", "state": 0, "mainStat": "HP%" },
+            { "slot": "goblet", "state": 0, "mainStat": "HYDRO_DMG" },
+            { "slot": "circlet", "state": 1, "mainStat": "CRIT_DMG" }
           ]
         },
         {
