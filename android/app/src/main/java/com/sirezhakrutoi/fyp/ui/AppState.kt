@@ -24,8 +24,11 @@ import com.sirezhakrutoi.fyp.data.local.TravelerElementBuild
 import com.sirezhakrutoi.fyp.data.local.TravelerProfileEntity
 import com.sirezhakrutoi.fyp.data.local.WeeklyBossStatusEntity
 import com.sirezhakrutoi.fyp.data.local.WishRecordEntity
+import com.sirezhakrutoi.fyp.BuildConfig
 import com.sirezhakrutoi.fyp.data.model.LoadedDataset
 import com.sirezhakrutoi.fyp.data.repo.DatasetSyncRepository
+import com.sirezhakrutoi.fyp.domain.AppReleaseInfo
+import com.sirezhakrutoi.fyp.domain.AppUpdateEngine
 import com.sirezhakrutoi.fyp.domain.CapturingRadianceEngine
 import com.sirezhakrutoi.fyp.domain.ExternalLinksHelper
 import com.sirezhakrutoi.fyp.domain.FiveStarOutcome
@@ -42,8 +45,10 @@ import com.sirezhakrutoi.fyp.domain.WaterfallPlannerEngine
 import com.sirezhakrutoi.fyp.domain.WishImportEngine
 import com.sirezhakrutoi.fyp.ui.modals.PlannerGoalDraft
 import com.sirezhakrutoi.fyp.ui.screens.resolveArchiveCharName
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -56,6 +61,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import okhttp3.Call
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -64,6 +70,23 @@ import java.util.UUID
 enum class MainTab { PLAN, CALC, ARCHIVE, WISHES, MORE }
 
 enum class CalcMode { CHARACTER, WEAPON }
+
+enum class UpdateCheckStatus { IDLE, CHECKING, UP_TO_DATE, UPDATE_AVAILABLE, ERROR }
+
+data class AppUpdateUiState(
+    val dialogVisible: Boolean = false,
+    val release: AppReleaseInfo? = null,
+    val checking: Boolean = false,
+    val status: UpdateCheckStatus = UpdateCheckStatus.IDLE,
+    val downloading: Boolean = false,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val downloadedApkPath: String? = null,
+    val downloadedApkVersion: String = "",
+    val awaitingInstallPermission: Boolean = false,
+    val pendingAutoInstallTrigger: Int = 0,
+    val errorMessage: String? = null,
+)
 
 data class LoadingOverlayState(
     val visible: Boolean = false,
@@ -148,6 +171,13 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _wishSyncProgress = MutableStateFlow<String?>(null)
     val wishSyncProgress: StateFlow<String?> = _wishSyncProgress.asStateFlow()
+
+    private val _appUpdateState = MutableStateFlow(AppUpdateUiState())
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+
+    private var updateDownloadJob: Job? = null
+    @Volatile
+    private var activeUpdateCall: Call? = null
 
     val settings: StateFlow<AppSettings> = prefs.settingsFlow.stateIn(
         viewModelScope,
@@ -257,6 +287,11 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
                 curSettings.resinUpdatedAtMs,
                 curSettings.language,
             )
+            // Clean stale cached APKs and run silent cooldown-gated GitHub Releases check
+            viewModelScope.launch(Dispatchers.IO) {
+                AppUpdateEngine.cleanupCachedApks(appContext.cacheDir)
+            }
+            checkForAppUpdates(manual = false)
         }
     }
 
@@ -1272,10 +1307,211 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         _activeTab.value = MainTab.PLAN
         _showSettingsModal.value = false
         _showFypMenu.value = false
+        cancelUpdateDownload()
+        _appUpdateState.value = AppUpdateUiState()
         showMessage(
             if (currentLang == "ru") "Все данные и настройки сброшены"
             else "All data and settings have been reset",
         )
+    }
+
+    // --- In-App Updates (GitHub Releases) ---
+
+    fun checkForAppUpdates(manual: Boolean) = viewModelScope.launch {
+        val current = _appUpdateState.value
+        if (current.checking || current.downloading) return@launch
+
+        val curSettings = prefs.getSettings()
+        val ru = curSettings.language == "ru"
+        val nowMs = System.currentTimeMillis()
+        if (!manual && !AppUpdateEngine.shouldRunAutoCheck(curSettings.lastUpdateCheckMs, nowMs)) {
+            return@launch
+        }
+
+        _appUpdateState.value = current.copy(
+            checking = true,
+            status = if (manual) UpdateCheckStatus.CHECKING else current.status,
+            errorMessage = if (manual) null else current.errorMessage,
+        )
+
+        val currentVersion = BuildConfig.VERSION_NAME
+        val result = AppUpdateEngine.fetchLatestRelease(currentVersion)
+        result.onSuccess { release ->
+            prefs.setLastUpdateCheckMs(System.currentTimeMillis())
+            val stateAfterFetch = _appUpdateState.value
+            if (release != null && AppUpdateEngine.isNewerVersion(release.normalizedVersion, currentVersion)) {
+                val shouldShow = AppUpdateEngine.shouldPromptForUpdate(
+                    remoteVersion = release.normalizedVersion,
+                    currentVersion = currentVersion,
+                    skippedVersion = curSettings.skippedUpdateVersion,
+                    manual = manual,
+                )
+                val keepCachedApk = stateAfterFetch.downloadedApkVersion == release.normalizedVersion
+                _appUpdateState.value = stateAfterFetch.copy(
+                    checking = false,
+                    release = release,
+                    status = UpdateCheckStatus.UPDATE_AVAILABLE,
+                    dialogVisible = shouldShow || stateAfterFetch.dialogVisible,
+                    downloadedApkPath = if (keepCachedApk) stateAfterFetch.downloadedApkPath else null,
+                    downloadedApkVersion = if (keepCachedApk) stateAfterFetch.downloadedApkVersion else "",
+                    awaitingInstallPermission = false,
+                    errorMessage = null,
+                )
+            } else {
+                val cleanCurrent = AppUpdateEngine.normalizeVersion(currentVersion).ifBlank { currentVersion }
+                _appUpdateState.value = stateAfterFetch.copy(
+                    checking = false,
+                    status = UpdateCheckStatus.UP_TO_DATE,
+                    errorMessage = null,
+                )
+                if (manual) {
+                    showMessage(
+                        if (ru) "Установлена последняя версия (v$cleanCurrent)"
+                        else "You are on the latest version (v$cleanCurrent)",
+                    )
+                }
+            }
+        }.onFailure {
+            val stateAfterFetch = _appUpdateState.value
+            _appUpdateState.value = stateAfterFetch.copy(
+                checking = false,
+                status = if (manual) UpdateCheckStatus.ERROR else stateAfterFetch.status,
+                errorMessage = if (manual) {
+                    if (ru) "Ошибка сети при проверке обновлений"
+                    else "Network error checking for updates"
+                } else {
+                    stateAfterFetch.errorMessage
+                },
+            )
+            if (manual) {
+                showMessage(
+                    if (ru) "Не удалось проверить обновления. Проверьте подключение."
+                    else "Could not check for updates. Check your connection.",
+                )
+            }
+        }
+    }
+
+    fun openAvailableUpdateDialog() {
+        val current = _appUpdateState.value
+        if (current.release != null) {
+            _appUpdateState.value = current.copy(dialogVisible = true, errorMessage = null)
+        } else {
+            checkForAppUpdates(manual = true)
+        }
+    }
+
+    fun startUpdateDownload() {
+        val current = _appUpdateState.value
+        val release = current.release ?: return
+        if (current.downloading) return
+
+        val ru = settings.value.language == "ru"
+        updateDownloadJob?.cancel()
+        _appUpdateState.value = current.copy(
+            downloading = true,
+            downloadedBytes = 0L,
+            totalBytes = release.apkSizeBytes,
+            awaitingInstallPermission = false,
+            errorMessage = null,
+        )
+
+        updateDownloadJob = viewModelScope.launch {
+            try {
+                val result = AppUpdateEngine.downloadApk(
+                    release = release,
+                    cacheDir = appContext.cacheDir,
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    onProgress = { dl, total ->
+                        _appUpdateState.value = _appUpdateState.value.copy(
+                            downloadedBytes = dl,
+                            totalBytes = total,
+                        )
+                    },
+                    registerCall = { call -> activeUpdateCall = call },
+                )
+                result.onSuccess { apkFile ->
+                    val latest = _appUpdateState.value
+                    _appUpdateState.value = latest.copy(
+                        downloading = false,
+                        downloadedBytes = apkFile.length(),
+                        totalBytes = apkFile.length(),
+                        downloadedApkPath = apkFile.absolutePath,
+                        downloadedApkVersion = release.normalizedVersion,
+                        pendingAutoInstallTrigger = latest.pendingAutoInstallTrigger + 1,
+                        errorMessage = null,
+                    )
+                }.onFailure {
+                    _appUpdateState.value = _appUpdateState.value.copy(
+                        downloading = false,
+                        errorMessage = if (ru) "Не удалось скачать APK. Попробуйте ещё раз или откройте GitHub."
+                        else "Failed to download APK. Try again or open GitHub.",
+                    )
+                }
+            } catch (_: CancellationException) {
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    downloading = false,
+                    downloadedBytes = 0L,
+                    errorMessage = null,
+                )
+            } finally {
+                activeUpdateCall = null
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        activeUpdateCall?.cancel()
+        activeUpdateCall = null
+        _appUpdateState.value = _appUpdateState.value.copy(
+            downloading = false,
+            downloadedBytes = 0L,
+            errorMessage = null,
+        )
+    }
+
+    fun dismissUpdateDialog() {
+        if (_appUpdateState.value.downloading) {
+            cancelUpdateDownload()
+        }
+        _appUpdateState.value = _appUpdateState.value.copy(
+            dialogVisible = false,
+            awaitingInstallPermission = false,
+            errorMessage = null,
+        )
+    }
+
+    fun skipCurrentUpdate() {
+        val version = _appUpdateState.value.release?.normalizedVersion.orEmpty()
+        if (_appUpdateState.value.downloading) {
+            cancelUpdateDownload()
+        }
+        _appUpdateState.value = _appUpdateState.value.copy(
+            dialogVisible = false,
+            awaitingInstallPermission = false,
+            errorMessage = null,
+        )
+        if (version.isNotBlank()) {
+            viewModelScope.launch {
+                prefs.setSkippedUpdateVersion(version)
+            }
+        }
+    }
+
+    fun setUpdateAwaitingPermission(awaiting: Boolean) {
+        _appUpdateState.value = _appUpdateState.value.copy(awaitingInstallPermission = awaiting)
+    }
+
+    fun setUpdateError(message: String?) {
+        _appUpdateState.value = _appUpdateState.value.copy(errorMessage = message)
+    }
+
+    override fun onCleared() {
+        activeUpdateCall?.cancel()
+        activeUpdateCall = null
+        super.onCleared()
     }
 
     // --- Android Share Intent / File Routing ---

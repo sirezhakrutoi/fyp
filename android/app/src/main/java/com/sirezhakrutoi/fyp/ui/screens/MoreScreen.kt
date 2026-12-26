@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +69,7 @@ import com.sirezhakrutoi.fyp.BuildConfig
 import com.sirezhakrutoi.fyp.domain.ExternalLinksHelper
 import com.sirezhakrutoi.fyp.domain.TodayDungeonResolver
 import com.sirezhakrutoi.fyp.ui.FypViewModel
+import com.sirezhakrutoi.fyp.ui.UpdateCheckStatus
 import com.sirezhakrutoi.fyp.ui.components.FypCard
 import com.sirezhakrutoi.fyp.ui.components.FypGameModal
 import com.sirezhakrutoi.fyp.ui.components.FypOutlinedButton
@@ -85,6 +87,7 @@ fun MoreScreen(vm: FypViewModel) {
     val settings by vm.settings.collectAsState()
     val dataset by vm.dataset.collectAsState()
     val redeemed by vm.redeemedCodes.collectAsState()
+    val updateState by vm.appUpdateState.collectAsState()
     val lang = settings.language
     val ru = lang == "ru"
 
@@ -416,6 +419,76 @@ fun MoreScreen(vm: FypViewModel) {
                         onClick = { vm.syncDatasetFromRemote() },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // In-app update check (GitHub Releases)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(FypColors.SurfaceRaised)
+                        .padding(10.dp),
+                ) {
+                    Text(
+                        text = if (ru) "Обновление приложения" else "App Updates",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = FypColors.TextPrimary,
+                    )
+                    Text(
+                        text = if (ru) "Текущая версия: v${BuildConfig.VERSION_NAME}"
+                        else "Current version: v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.labelSmall.tnum(),
+                        color = FypColors.TextSecondary,
+                    )
+                    val statusLine: Pair<String, androidx.compose.ui.graphics.Color>? = when (updateState.status) {
+                        UpdateCheckStatus.IDLE -> null
+                        UpdateCheckStatus.CHECKING -> (if (ru) "Проверяем GitHub Releases..." else "Checking GitHub Releases...") to FypColors.TextSecondary
+                        UpdateCheckStatus.UP_TO_DATE -> (if (ru) "Установлена последняя версия" else "You are on the latest version") to FypColors.SemOk
+                        UpdateCheckStatus.UPDATE_AVAILABLE -> {
+                            val tag = updateState.release?.tagName.orEmpty()
+                            (if (ru) "Доступно обновление $tag" else "Update $tag available") to FypColors.Gold
+                        }
+                        UpdateCheckStatus.ERROR -> (if (ru) "Ошибка сети — попробуйте ещё раз" else "Network error — please try again") to FypColors.SemDanger
+                    }
+                    if (statusLine != null) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = statusLine.first,
+                            style = MaterialTheme.typography.labelSmall.tnum(),
+                            color = statusLine.second,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    if (updateState.status == UpdateCheckStatus.UPDATE_AVAILABLE && updateState.release != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FypParchmentButton(
+                                text = if (ru) "Обновить (${updateState.release?.tagName.orEmpty()})"
+                                else "Update (${updateState.release?.tagName.orEmpty()})",
+                                icon = Icons.Rounded.SystemUpdate,
+                                onClick = { vm.openAvailableUpdateDialog() },
+                                modifier = Modifier.weight(1f),
+                            )
+                            FypOutlinedButton(
+                                text = if (ru) "Проверить" else "Recheck",
+                                icon = Icons.Rounded.Refresh,
+                                enabled = !updateState.checking,
+                                onClick = { vm.checkForAppUpdates(manual = true) },
+                            )
+                        }
+                    } else {
+                        FypOutlinedButton(
+                            text = when {
+                                updateState.checking -> if (ru) "Проверяем..." else "Checking..."
+                                else -> if (ru) "Проверить обновления" else "Check for Updates"
+                            },
+                            icon = Icons.Rounded.SystemUpdate,
+                            enabled = !updateState.checking,
+                            onClick = { vm.checkForAppUpdates(manual = true) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(10.dp))

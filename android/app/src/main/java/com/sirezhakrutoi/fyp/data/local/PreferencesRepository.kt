@@ -29,6 +29,8 @@ data class AppSettings(
     val datasetVersion: String = "",
     val lastSyncIso: String = "",
     val seedUnpacked: Boolean = false,
+    val lastUpdateCheckMs: Long = 0L,
+    val skippedUpdateVersion: String = "",
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -45,6 +47,8 @@ class PreferencesRepository(private val context: Context) {
         val DATASET_VERSION = stringPreferencesKey("dataset_version")
         val LAST_SYNC_ISO = stringPreferencesKey("last_sync_iso")
         val SEED_UNPACKED = booleanPreferencesKey("seed_unpacked")
+        val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
+        val SKIPPED_UPDATE_VERSION = stringPreferencesKey("skipped_update_version")
     }
 
     private fun defaultSystemLanguage(): String {
@@ -66,6 +70,8 @@ class PreferencesRepository(private val context: Context) {
             datasetVersion = prefs[Keys.DATASET_VERSION] ?: "",
             lastSyncIso = prefs[Keys.LAST_SYNC_ISO] ?: "",
             seedUnpacked = prefs[Keys.SEED_UNPACKED] ?: false,
+            lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
+            skippedUpdateVersion = prefs[Keys.SKIPPED_UPDATE_VERSION] ?: "",
         )
     }
 
@@ -119,6 +125,14 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.DATASET_VERSION] = version
             it[Keys.LAST_SYNC_ISO] = syncIso
         }
+    }
+
+    suspend fun setLastUpdateCheckMs(timestampMs: Long) {
+        context.fypDataStore.edit { it[Keys.LAST_UPDATE_CHECK_MS] = timestampMs }
+    }
+
+    suspend fun setSkippedUpdateVersion(version: String) {
+        context.fypDataStore.edit { it[Keys.SKIPPED_UPDATE_VERSION] = version }
     }
 
     suspend fun restoreFromBackup(settings: AppSettings) {

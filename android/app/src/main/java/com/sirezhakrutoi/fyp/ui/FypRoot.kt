@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sirezhakrutoi.fyp.ui.components.FypSevenElementLoadingScreen
 import com.sirezhakrutoi.fyp.ui.modals.AiSkillModal
+import com.sirezhakrutoi.fyp.ui.modals.AppUpdateModal
 import com.sirezhakrutoi.fyp.ui.modals.FypMenuModal
 import com.sirezhakrutoi.fyp.ui.modals.GoodImportModal
 import com.sirezhakrutoi.fyp.ui.modals.TravelerWizardModal
@@ -70,7 +71,7 @@ import com.sirezhakrutoi.fyp.ui.theme.FypMotion
  *  - Hierarchical BackHandler: closes overlays/modals -> sub-screens -> previous tab / PLAN -> exit only at root PLAN
  *  - Fullscreen AppSample Map overlay (launched from TopBar or More)
  *  - Real 7-Element Loading Screen (ONLY on genuine seed unpack or remote dataset sync!)
- *  - Global modals (FYP Menu, Traveler Wizard, GOOD Import, Wish Import, AI Skill)
+ *  - Global modals (FYP Menu, Traveler Wizard, GOOD Import, Wish Import, AI Skill, App Update)
  */
 @Composable
 fun FypRoot(vm: FypViewModel) {
@@ -82,6 +83,7 @@ fun FypRoot(vm: FypViewModel) {
     val showAiSkill by vm.showAiSkillModal.collectAsState()
     val showGoodImport by vm.showGoodImportModal.collectAsState()
     val showWishImport by vm.showWishImportModal.collectAsState()
+    val updateState by vm.appUpdateState.collectAsState()
     val loading by vm.loadingOverlay.collectAsState()
     val ru = settings.language == "ru"
 
@@ -179,6 +181,9 @@ fun FypRoot(vm: FypViewModel) {
     }
     if (showWishImport) {
         WishImportModal(vm = vm, onDismiss = { vm.setWishImportVisible(false) })
+    }
+    if (updateState.dialogVisible && updateState.release != null) {
+        AppUpdateModal(vm = vm, onDismiss = { vm.dismissUpdateDialog() })
     }
 }
 
