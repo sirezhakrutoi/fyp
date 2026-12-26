@@ -226,36 +226,112 @@ data class KqmNamedItem(
 )
 
 @Serializable
+data class KqmStatBuild(
+    val label: String = "",
+    val sands: String = "",
+    val goblet: String = "",
+    val circlet: String = "",
+    val substats: String = "",
+    val notes: String = "",
+)
+
+@Serializable
+data class KqmArtifactSetItem(
+    val title: String,
+    val piecesLabel: String = "",
+    val setIds: List<String> = emptyList(),
+    val details: String = "",
+)
+
+@Serializable
+data class KqmWeaponItem(
+    val title: String,
+    val weaponIds: List<String> = emptyList(),
+    val details: String = "",
+)
+
+@Serializable
+data class KqmTeamSlot(
+    val label: String,
+    val characterId: String? = null,
+    val altCharacterIds: List<String> = emptyList(),
+    val isFlex: Boolean = false,
+    val flexElement: String = "",
+    val note: String = "",
+)
+
+@Serializable
+data class KqmRotation(
+    val label: String = "",
+    val steps: String = "",
+    val footnotes: List<String> = emptyList(),
+)
+
+@Serializable
+data class KqmTeamItem(
+    val title: String,
+    val archetype: String = "",
+    val isTemplate: Boolean = false,
+    val slots: List<KqmTeamSlot> = emptyList(),
+    val rotations: List<KqmRotation> = emptyList(),
+    val details: String = "",
+)
+
+@Serializable
+data class KqmGraphic(
+    val url: String,
+    val caption: String = "",
+    val kind: String = "infographic", // "infographic" | "chart"
+)
+
+@Serializable
+data class KqmBuild(
+    val name: String = "",
+    val statBuilds: List<KqmStatBuild> = emptyList(),
+    val erItems: List<KqmNamedItem> = emptyList(),
+    val erNotes: String = "",
+    val artifactSets: List<KqmArtifactSetItem> = emptyList(),
+    val weapons: List<KqmWeaponItem> = emptyList(),
+    val teams: List<KqmTeamItem> = emptyList(),
+)
+
+@Serializable
 data class KqmGuideRecord(
     val characterId: String,
     val slug: String,
     val url: String,
     val title: String,
+    val guideType: String = "quick",       // "quick" | "extended_only"
     val updatedVersion: String? = null,
-    val fallbackTier: Int = 3,
+    val fallbackTier: Int = 1,
     val infographicUrl: String? = null,
+    val graphics: List<KqmGraphic> = emptyList(),
     val pros: List<String> = emptyList(),
     val cons: List<String> = emptyList(),
+    val playstyles: List<KqmNamedItem> = emptyList(),
     val talentPriority: String = "",
+    val combosList: List<KqmNamedItem> = emptyList(),
+    val constellationsList: List<KqmNamedItem> = emptyList(),
+    val erItems: List<KqmNamedItem> = emptyList(),
+    val erNotes: String = "",
+    // Multi-build structured v3 KQM content (single-build guides hold 1 build; multi-build guides hold 2–4)
+    val builds: List<KqmBuild> = emptyList(),
+    val extraSections: List<RawKqmSection> = emptyList(),
+    // Flat matched IDs used by Planner KQM-first pickers
+    val recommendedWeaponIds: List<String> = emptyList(),
+    val recommendedArtifactSetIds: List<String> = emptyList(),
+    // Backward-compatible legacy fields (kept optional with defaults so older caches decode cleanly)
     val erRequirements: String = "",
     val artifactStats: String = "",
     val artifactSets: List<String> = emptyList(),
     val weapons: List<String> = emptyList(),
     val teams: List<String> = emptyList(),
     val combos: String = "",
-    // Rich structured v1.0.2 KQM sections (cleanly parsed, zero glossary bleed, zero mid-word cuts)
-    val playstyles: List<KqmNamedItem> = emptyList(),
-    val constellationsList: List<KqmNamedItem> = emptyList(),
-    val combosList: List<KqmNamedItem> = emptyList(),
-    val erItems: List<KqmNamedItem> = emptyList(),
     val mainStatsSlots: Map<String, String> = emptyMap(),
     val substatsPriority: String = "",
     val artifactSetItems: List<KqmNamedItem> = emptyList(),
     val weaponItems: List<KqmNamedItem> = emptyList(),
     val teamItems: List<KqmNamedItem> = emptyList(),
-    val recommendedWeaponIds: List<String> = emptyList(),
-    val recommendedArtifactSetIds: List<String> = emptyList(),
-    val extraSections: List<RawKqmSection> = emptyList(),
     val rawSections: List<RawKqmSection> = emptyList(),
 )
 

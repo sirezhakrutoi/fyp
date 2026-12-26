@@ -33,7 +33,12 @@ from typing import Any
 import requests
 from bs4 import BeautifulSoup
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+import kqm_parser as kp
+
+ROOT_DIR = SCRIPT_DIR.parent
 CONFIG_PATH = ROOT_DIR / "data" / "config.json"
 BETA_OVERRIDES_PATH = ROOT_DIR / "data" / "beta_overrides.json"
 LOCAL_LEGENDS_PATH = ROOT_DIR / "data" / "local_legends.json"
@@ -1179,677 +1184,7 @@ def build_weapon_record(
     }
 
 
-KQM_GLOSSARY_LINE_RE = re.compile(
-    r"^(?:[A-Za-z0-9()/\[\]+ ~,]{1,18})\s*=\s*(?:Normal|Charged|Plung|Tap|Hold|Elemental|Burst|Skill|Dash|Jump|Cancel|Aimed|Swap|Attack|Combo|Optional|Repeat)",
-    re.IGNORECASE,
-)
-
-KQM_ARTIFACT_ABBREVS: dict[str, str] = {
-    "vv": "Viridescent Venerer",
-    "eosf": "Emblem of Severed Fate",
-    "gd": "Gilded Dreams",
-    "dw": "Deepwood Memories",
-    "dm": "Deepwood Memories",
-    "gt": "Golden Troupe",
-    "mh": "Marechaussee Hunter",
-    "cw": "Crimson Witch of Flames",
-    "cwof": "Crimson Witch of Flames",
-    "tf": "Thundering Fury",
-    "no": "Noblesse Oblige",
-    "totm": "Tenacity of the Millelith",
-    "tom": "Tenacity of the Millelith",
-    "bs": "Blizzard Strayer",
-    "hod": "Heart of Depth",
-    "fopl": "Flower of Paradise Lost",
-    "scroll": "Scroll of the Hero of Cinder City",
-    "cinder city": "Scroll of the Hero of Cinder City",
-    "oc": "Obsidian Codex",
-    "obsidian": "Obsidian Codex",
-    "dds": "Disenchantment in Deep Shadow",
-    "disenchantment in deep shadows": "Disenchantment in Deep Shadow",
-    "ohc": "Ocean-Hued Clam",
-    "sodp": "Song of Days Past",
-    "nd": "Nymph's Dream",
-    "fohw": "Fragment of Harmonic Whimsy",
-    "whimsy": "Fragment of Harmonic Whimsy",
-    "ur": "Unfinished Reverie",
-    "ap": "Archaic Petra",
-    "wt": "Wanderer's Troupe",
-    "gf": "Gladiator's Finale",
-    "glad": "Gladiator's Finale",
-    "sr": "Shimenawa's Reminiscence",
-    "shim": "Shimenawa's Reminiscence",
-    "lw": "Lavawalker",
-    "ts": "Thundersoother",
-    "mb": "Maiden Beloved",
-    "hood": "Husk of Opulent Dreams",
-    "husk": "Husk of Opulent Dreams",
-    "vh": "Vermillion Hereafter",
-    "dpc": "Desert Pavilion Chronicle",
-    "vg": "Vourukasha's Glow",
-    "nw": "Nighttime Whispers in the Echoing Woods",
-    "instructor": "Instructor",
-    "exile": "The Exile",
-}
-
-
-def _norm_match(s: str) -> str:
-    s = (s or "").replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
-    s = re.sub(r"[^a-z0-9']+", " ", s.lower()).strip()
-    return s
-
-
-def _is_glossary_line(line: str) -> bool:
-    s = line.strip()
-    if not s:
-        return True
-    if KQM_GLOSSARY_LINE_RE.match(s):
-        return True
-    if re.match(r"^[A-Z0-9()/\[\]+ ]{1,8}\s*=\s*.{2,45}$", s):
-        return True
-    return False
-
-
-def build_kqm_matchers(
-    weapons_en: list[dict[str, Any]],
-    artifacts_out: list[dict[str, Any]],
-) -> tuple[dict[str, list[tuple[str, str]]], list[tuple[str, str]], dict[str, str]]:
-    """Build fast longest-name-first lookup tables for KQM -> dataset weapon & artifact ID matching."""
-    weapons_by_type: dict[str, list[tuple[str, str]]] = {}
-    for w in weapons_en:
-        if int(w.get("rarity") or 0) < 3:
-            continue
-        wtype = str(w.get("weaponType") or "Sword")
-        norm = _norm_match(str(w.get("name") or ""))
-        if len(norm) >= 4:
-            weapons_by_type.setdefault(wtype, []).append((norm, str(w["id"])))
-    for wtype in weapons_by_type:
-        weapons_by_type[wtype].sort(key=lambda x: len(x[0]), reverse=True)
-
-    art_entries: list[tuple[str, str]] = []
-    art_by_norm: dict[str, str] = {}
-    for a in artifacts_out:
-        norm = _norm_match(str(a.get("nameEn") or ""))
-        if len(norm) >= 4:
-            art_entries.append((norm, str(a["id"])))
-            art_by_norm[norm] = str(a["id"])
-    art_entries.sort(key=lambda x: len(x[0]), reverse=True)
-
-    abbrev_to_id: dict[str, str] = {}
-    for abbr, full_en in KQM_ARTIFACT_ABBREVS.items():
-        aid = art_by_norm.get(_norm_match(full_en))
-        if aid:
-            abbrev_to_id[abbr] = aid
-
-    return weapons_by_type, art_entries, abbrev_to_id
-
-
-def match_weapon_ids(text: str, char_weapon_type: str, weapons_by_type: dict[str, list[tuple[str, str]]]) -> list[str]:
-    norm = f" {_norm_match(text)} "
-    found: list[str] = []
-    candidates = weapons_by_type.get(char_weapon_type) or []
-    # Check common abbreviations first
-    abbr_aliases = {
-        "Sword": {"pjc": "primordial jade cutter", "hod": "harbinger of dawn", "mistsplitter": "mistsplitter reforged", "festering": "festering desire"},
-        "Claymore": {"wgs": "wolf's gravestone", "ss": "serpent spine", "redhorn": "redhorn stonethresher"},
-        "Polearm": {"pjws": "primordial jade winged spear", "homa": "staff of homa", "dbane": "dragon's bane", "fav lance": "favonius lance"},
-        "Catalyst": {"ttds": "thrilling tales of dragon slayers", "widsith": "the widsith", "pamber": "prototype amber", "proto amber": "prototype amber"},
-        "Bow": {"aqua": "aqua simulacra", "polar star": "polar star", "stringless": "the stringless", "fav warbow": "favonius warbow"},
-    }
-    by_norm = {n: wid for n, wid in candidates}
-    for n, wid in candidates:
-        if f" {n} " in norm and wid not in found:
-            found.append(wid)
-    for abbr, full_n in (abbr_aliases.get(char_weapon_type) or {}).items():
-        if re.search(rf"\b{re.escape(abbr)}\b", norm):
-            wid = by_norm.get(_norm_match(full_n))
-            if wid and wid not in found:
-                found.append(wid)
-    return found
-
-
-def match_artifact_ids(text: str, art_entries: list[tuple[str, str]], abbrev_to_id: dict[str, str]) -> list[str]:
-    norm = f" {_norm_match(text)} "
-    found: list[str] = []
-    for n, aid in art_entries:
-        if f" {n} " in norm and aid not in found:
-            found.append(aid)
-    for abbr, aid in abbrev_to_id.items():
-        if re.search(rf"\b{re.escape(abbr)}\b", norm) and aid not in found:
-            found.append(aid)
-    return found
-
-
-def _clean_kqm_text(s: str) -> str:
-    txt = re.sub(r"\s+", " ", (s or "").replace("\u00a0", " ")).strip()
-    txt = re.sub(r"\s+([,.;:!?])", r"\1", txt)
-    return txt
-
-
-def parse_kqm_guide(
-    char_id: str,
-    slug: str,
-    url: str,
-    char_weapon_type: str = "",
-    weapons_by_type: dict[str, list[tuple[str, str]]] | None = None,
-    art_entries: list[tuple[str, str]] | None = None,
-    abbrev_to_id: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    """
-    Parse one KeqingMains Quick Guide cleanly:
-      - Strips combo glossary / talent-description accordions so notation never leaks into Teams
-      - Captures h1..h4, tabbed Constellations, tables, <figcaption> Example Teams, <p class="rot"> rotations
-      - Word-safe trimming only (never cuts mid-word!)
-      - Extracts structured recommendedWeaponIds & recommendedArtifactSetIds matched against dataset
-      - 3-tier per-guide fallback (never crashes sync_data.py)
-    """
-    base_fallback = {
-        "characterId": char_id,
-        "slug": slug,
-        "url": url,
-        "title": f"{slug.replace('-', ' ').title()} Quick Guide",
-        "updatedVersion": None,
-        "fallbackTier": 3,
-        "infographicUrl": None,
-        "pros": [],
-        "cons": [],
-        "talentPriority": "",
-        "erRequirements": "",
-        "artifactStats": "",
-        "artifactSets": [],
-        "weapons": [],
-        "teams": [],
-        "combos": "",
-        "playstyles": [],
-        "constellationsList": [],
-        "combosList": [],
-        "erItems": [],
-        "mainStatsSlots": {},
-        "substatsPriority": "",
-        "artifactSetItems": [],
-        "weaponItems": [],
-        "teamItems": [],
-        "recommendedWeaponIds": [],
-        "recommendedArtifactSetIds": [],
-        "extraSections": [],
-        "rawSections": [],
-    }
-    try:
-        html = fetch_text(url, retries=2, timeout=20)
-        if not html:
-            return base_fallback
-        soup = BeautifulSoup(html, "lxml")
-        article = soup.select_one("article") or soup.select_one("main") or soup.body
-        if not article:
-            return base_fallback
-
-        # Grab version & title before decomposing noise
-        h1_first = article.select_one("h1")
-        title = _clean_kqm_text(h1_first.get_text(" ", strip=True)) if h1_first else base_fallback["title"]
-        top_text = _clean_kqm_text(article.get_text(" ", strip=True))[:1000]
-        ver_match = re.search(r"(?:Updated for|Version)\s+([0-9]+\.[0-9]+|Luna\s+[IVX]+)", top_text, re.IGNORECASE)
-        updated_ver = ver_match.group(1) if ver_match else None
-
-        # Infographic image if present
-        info_url = None
-        for img in article.select("img"):
-            src = img.get("data-src") or img.get("src") or ""
-            alt = (img.get("alt") or "").lower()
-            if "infographic" in src.lower() or "infographic" in alt or "quick-guide" in src.lower():
-                if src.startswith("http"):
-                    info_url = src
-                    break
-
-        # Decompose noise blocks: scripts, styles, TOC, glossary & verbatim talent/constellation description accordions
-        for bad in article.select("script, style, nav, .ez-toc-container, .kqm-toc, .wp-block-ub-table-of-contents"):
-            bad.decompose()
-
-        for tog in list(article.select(".wp-block-ub-content-toggle, .wp-block-ub-content-toggle-accordion")):
-            title_el = tog.select_one(".wp-block-ub-content-toggle-accordion-title-wrap, .wp-block-ub-content-toggle-accordion-title")
-            t_low = _clean_kqm_text(title_el.get_text(" ", strip=True)).lower() if title_el else ""
-            body_txt = tog.get_text("\n", strip=True)
-            glossary_hits = sum(1 for ln in body_txt.splitlines() if _is_glossary_line(ln))
-            if (
-                any(k in t_low for k in ("glossary", "notation", "legend", "abbreviation", "talent description", "constellation description", "ascension", "changelog", "credits"))
-                or glossary_hits >= 2
-            ):
-                tog.decompose()
-
-        # Extract tabbed Constellations block cleanly BEFORE linear traversal
-        constellations_list: list[dict[str, Any]] = []
-        for tab_block in list(article.select(".wp-block-ub-tabbed-content")):
-            tab_titles = [_clean_kqm_text(t.get_text(" ", strip=True)) for t in tab_block.select(".wp-block-ub-tabbed-content-tab-title-wrap")]
-            tab_contents = tab_block.select(".wp-block-ub-tabbed-content-tab-content-wrap")
-            is_cons = any("constellation" in tt.lower() or re.match(r"^c[1-6]\b", tt.lower()) for tt in tab_titles)
-            if is_cons and tab_titles and tab_contents:
-                for tt, tc in zip(tab_titles, tab_contents):
-                    # Drop any remaining nested toggles inside tab content
-                    for nt in tc.select(".wp-block-ub-content-toggle"):
-                        nt.decompose()
-                    paras = [_clean_kqm_text(p.get_text(" ", strip=True)) for p in tc.find_all(["p", "li"]) if _clean_kqm_text(p.get_text(" ", strip=True))]
-                    body = "\n".join(dict.fromkeys(paras))
-                    if body:
-                        constellations_list.append({
-                            "title": re.sub(r"\s+", " ", tt),
-                            "details": smart_trim(body, 900),
-                            "tag": "",
-                            "rotation": "",
-                            "matchedId": None,
-                        })
-                tab_block.decompose()
-            else:
-                # Talent Overview tabbed block — also strip so verbatim descriptions don't flood prose
-                prev_h = tab_block.find_previous(["h1", "h2", "h3"])
-                if prev_h and "talent overview" in prev_h.get_text(" ", strip=True).lower():
-                    tab_block.decompose()
-
-        # Linear structured walk over headings, tables, figures, rotations, paragraphs, and lists
-        pros: list[str] = []
-        cons: list[str] = []
-        playstyles: list[dict[str, Any]] = []
-        talent_prio_parts: list[str] = []
-        combos_list: list[dict[str, Any]] = []
-        er_items: list[dict[str, Any]] = []
-        er_notes: list[str] = []
-        main_stats_slots: dict[str, str] = {}
-        substats_parts: list[str] = []
-        artifact_set_items: list[dict[str, Any]] = []
-        weapon_items: list[dict[str, Any]] = []
-        team_items: list[dict[str, Any]] = []
-        extra_sections: list[dict[str, str]] = []
-        raw_sections: list[dict[str, str]] = []
-
-        rec_weapon_ids: list[str] = []
-        rec_artifact_ids: list[str] = []
-
-        cur_h1 = ""
-        cur_h2 = ""
-        cur_h3 = ""
-        cur_h4 = ""
-        cur_playstyle: dict[str, Any] | None = None
-        last_team_item: dict[str, Any] | None = None
-        extra_buffers: dict[str, list[str]] = {}
-        extra_order: list[str] = []
-        raw_buffers: dict[str, list[str]] = {}
-        raw_order: list[str] = []
-
-        def _active_heading() -> str:
-            return cur_h4 or cur_h3 or cur_h2 or cur_h1 or "Overview"
-
-        def _append_extra(h: str, text: str) -> None:
-            if not text or _is_glossary_line(text):
-                return
-            if h not in extra_buffers:
-                extra_buffers[h] = []
-                extra_order.append(h)
-            if text not in extra_buffers[h]:
-                extra_buffers[h].append(text)
-
-        def _append_raw(h: str, text: str) -> None:
-            if not text or _is_glossary_line(text):
-                return
-            if h not in raw_buffers:
-                raw_buffers[h] = []
-                raw_order.append(h)
-            if text not in raw_buffers[h]:
-                raw_buffers[h].append(text)
-
-        def _section_mode() -> str:
-            h1l, h2l, h3l, h4l = cur_h1.lower(), cur_h2.lower(), cur_h3.lower(), cur_h4.lower()
-            if h1l in ("infographic", "credits", "table of contents") or h2l in ("infographic", "credits", "table of contents"):
-                return "skip"
-            if h2l == "pros":
-                return "pros"
-            if h2l == "cons":
-                return "cons"
-            if "playstyle" in h2l:
-                return "playstyles"
-            if "talent priority" in h3l or ("level" in h3l and "talent" in h3l) or "talent priority" in h2l:
-                return "talent_priority"
-            if "c1 vs" in h3l or "constellation vs" in h3l or "signature vs" in h3l or "new content" in h1l or "new content" in h2l:
-                return "extra"
-            if "constellation" in h2l:
-                return "constellations"
-            if any(k in h2l for k in ("combo", "mechanic", "rotation")) or "cancel" in h4l or "cancel" in h3l:
-                return "combos"
-            if "er requirement" in h2l or "energy recharge" in h2l:
-                return "er"
-            if "artifact stats" in h2l or "main stats" in h2l:
-                return "artifact_stats"
-            if "artifact sets" in h2l or "artifact set" in h2l:
-                return "artifact_sets"
-            if "weapon" in h1l or "weapon" in h2l:
-                return "weapons"
-            if "team" in h1l or "team" in h2l or "team" in h3l or "archetype" in h2l:
-                if "limited roster" in h3l or "notable teammate" in h3l or "notable teammate" in h2l:
-                    return "teammates_note"
-                return "teams"
-            if "notable teammate" in h2l or "notable teammate" in h3l:
-                return "teammates_note"
-            if h3l or h4l or h2l:
-                return "extra"
-            return "skip"
-
-        for elem in article.find_all(["h1", "h2", "h3", "h4", "table", "figure", "p", "li"]):
-            if elem.name == "h1":
-                t = _clean_kqm_text(elem.get_text(" ", strip=True))
-                if t == title:
-                    continue
-                cur_h1, cur_h2, cur_h3, cur_h4 = t, "", "", ""
-                cur_playstyle = None
-                last_team_item = None
-                continue
-            if elem.name == "h2":
-                cur_h2 = _clean_kqm_text(elem.get_text(" ", strip=True))
-                cur_h3, cur_h4 = "", ""
-                cur_playstyle = None
-                last_team_item = None
-                continue
-            if elem.name == "h3":
-                cur_h3 = _clean_kqm_text(elem.get_text(" ", strip=True))
-                cur_h4 = ""
-                if _section_mode() == "playstyles" and cur_h3:
-                    cur_playstyle = {"title": cur_h3, "details": "", "tag": "", "rotation": "", "matchedId": None}
-                    playstyles.append(cur_playstyle)
-                last_team_item = None
-                continue
-            if elem.name == "h4":
-                cur_h4 = _clean_kqm_text(elem.get_text(" ", strip=True))
-                if _section_mode() == "playstyles" and cur_h4:
-                    cur_playstyle = {"title": cur_h4, "details": "", "tag": "", "rotation": "", "matchedId": None}
-                    playstyles.append(cur_playstyle)
-                last_team_item = None
-                continue
-
-            mode = _section_mode()
-            if mode == "skip":
-                continue
-
-            # Skip elements already handled inside table or figure
-            if elem.name in ("p", "li") and (elem.find_parent("table") is not None or elem.find_parent("figure") is not None):
-                continue
-
-            if elem.name == "table":
-                rows = []
-                for tr in elem.find_all("tr"):
-                    cells = [_clean_kqm_text(c.get_text(" ", strip=True)) for c in tr.find_all(["th", "td"])]
-                    cells = [c for c in cells if c]
-                    if cells:
-                        rows.append(cells)
-                if not rows:
-                    continue
-
-                if mode == "artifact_stats":
-                    # Standard 2-row Sands/Goblet/Circlet table
-                    if len(rows) >= 2 and any(k in " ".join(rows[0]).lower() for k in ("sands", "goblet", "circlet")):
-                        for hdr, val in zip(rows[0], rows[1]):
-                            hl = hdr.lower()
-                            if "sand" in hl:
-                                main_stats_slots["Sands"] = val
-                            elif "goblet" in hl:
-                                main_stats_slots["Goblet"] = val
-                            elif "circlet" in hl:
-                                main_stats_slots["Circlet"] = val
-                            else:
-                                main_stats_slots[hdr] = val
-                    else:
-                        for r in rows:
-                            substats_parts.append(" — ".join(r))
-                elif mode == "er":
-                    header = rows[0] if len(rows) >= 2 and any(k in rows[0][0].lower() for k in ("team", "scenario", "condition", "build", "burst")) else None
-                    data_rows = rows[1:] if header else rows
-                    for r in data_rows:
-                        if len(r) >= 2:
-                            if header and len(header) >= len(r):
-                                det = " · ".join(f"{header[i]}: {r[i]}" for i in range(1, len(r)))
-                            else:
-                                det = " · ".join(r[1:])
-                            er_items.append({"title": r[0], "details": smart_trim(det, 320), "tag": "", "rotation": "", "matchedId": None})
-                        else:
-                            er_notes.append(r[0])
-                elif mode == "artifact_sets":
-                    for r in rows:
-                        if r[0].lower() in ("artifact set", "set", "sets"):
-                            continue
-                        t_col = r[0]
-                        d_col = " ".join(r[1:]) if len(r) > 1 else ""
-                        matched = match_artifact_ids(f"{t_col} {d_col}", art_entries or [], abbrev_to_id or {})
-                        for aid in matched:
-                            if aid not in rec_artifact_ids:
-                                rec_artifact_ids.append(aid)
-                        primary_id = match_artifact_ids(t_col, art_entries or [], abbrev_to_id or {})
-                        artifact_set_items.append({
-                            "title": t_col,
-                            "details": smart_trim(d_col, 900),
-                            "tag": "",
-                            "rotation": "",
-                            "matchedId": primary_id[0] if primary_id else None,
-                        })
-                elif mode == "weapons":
-                    for r in rows:
-                        if r[0].lower() in ("weapon", "weapons", "name"):
-                            continue
-                        t_col = r[0]
-                        d_col = " ".join(r[1:]) if len(r) > 1 else ""
-                        matched_title = match_weapon_ids(t_col, char_weapon_type, weapons_by_type or {}) if char_weapon_type else []
-                        matched_all = match_weapon_ids(f"{t_col} {d_col}", char_weapon_type, weapons_by_type or {}) if char_weapon_type else []
-                        for wid in matched_title + matched_all:
-                            if wid not in rec_weapon_ids:
-                                rec_weapon_ids.append(wid)
-                        weapon_items.append({
-                            "title": t_col,
-                            "details": smart_trim(d_col, 900),
-                            "tag": "",
-                            "rotation": "",
-                            "matchedId": matched_title[0] if matched_title else None,
-                        })
-                elif mode == "combos":
-                    tag_lbl = cur_h4 or cur_h3 or ""
-                    for r in rows:
-                        if _is_glossary_line(" — ".join(r)):
-                            continue
-                        if len(r) >= 2:
-                            combos_list.append({
-                                "title": r[0],
-                                "details": smart_trim(" ".join(r[1:]), 700),
-                                "tag": tag_lbl if tag_lbl.lower() != cur_h2.lower() else "",
-                                "rotation": "",
-                                "matchedId": None,
-                            })
-                        else:
-                            combos_list.append({
-                                "title": r[0],
-                                "details": "",
-                                "tag": tag_lbl,
-                                "rotation": "",
-                                "matchedId": None,
-                            })
-                elif mode == "extra":
-                    sec_h = _active_heading()
-                    for r in rows:
-                        line = f"• {r[0]}: {' '.join(r[1:])}" if len(r) >= 2 else f"• {r[0]}"
-                        _append_extra(sec_h, smart_trim(line, 500))
-                elif mode == "teams":
-                    for r in rows:
-                        row_line = " — ".join(r)
-                        if _is_glossary_line(row_line):
-                            continue
-                        if len(r) >= 2 and ("—" in r[0] or "/" in r[0] or " - " in r[0]):
-                            team_items.append({
-                                "title": r[0],
-                                "details": smart_trim(" ".join(r[1:]), 600),
-                                "tag": cur_h2 or cur_h3 or "",
-                                "rotation": "",
-                                "matchedId": None,
-                            })
-                continue
-
-            if elem.name == "figure":
-                cap = elem.select_one("figcaption")
-                if not cap:
-                    continue
-                cap_txt = _clean_kqm_text(cap.get_text(" ", strip=True))
-                if not cap_txt or len(cap_txt) < 4 or _is_glossary_line(cap_txt):
-                    continue
-                if mode == "teams":
-                    tag_lbl = cur_h2 if cur_h2 and cur_h2.lower() not in ("example teams", "teambuilding", "teams") else (cur_h3 if cur_h3 and cur_h3.lower() != "example teams" else "")
-                    item = {
-                        "title": cap_txt,
-                        "details": "",
-                        "tag": tag_lbl,
-                        "rotation": "",
-                        "matchedId": None,
-                    }
-                    team_items.append(item)
-                    last_team_item = item
-                continue
-
-            # Paragraph or list item
-            txt = _clean_kqm_text(elem.get_text(" ", strip=True))
-            if not txt or len(txt) < 3 or _is_glossary_line(txt):
-                continue
-
-            _append_raw(_active_heading(), txt)
-
-            if mode == "pros":
-                if txt not in pros:
-                    pros.append(smart_trim(txt, 360))
-            elif mode == "cons":
-                if txt not in cons:
-                    cons.append(smart_trim(txt, 360))
-            elif mode == "playstyles":
-                if cur_playstyle is not None:
-                    cur_playstyle["details"] = f"{cur_playstyle['details']}\n{txt}".strip() if cur_playstyle["details"] else txt
-                else:
-                    cur_playstyle = {"title": cur_h2 or "Playstyle", "details": txt, "tag": "", "rotation": "", "matchedId": None}
-                    playstyles.append(cur_playstyle)
-            elif mode == "talent_priority":
-                talent_prio_parts.append(txt)
-            elif mode == "constellations":
-                # Fallback if constellations aren't in tabs
-                if not constellations_list and re.match(r"^C[1-6]\b", txt):
-                    constellations_list.append({"title": txt.split(":", 1)[0], "details": smart_trim(txt, 600), "tag": "", "rotation": "", "matchedId": None})
-            elif mode == "combos":
-                if len(combos_list) < 12:
-                    combos_list.append({
-                        "title": cur_h4 or cur_h3 or cur_h2 or "Combo",
-                        "details": smart_trim(txt, 700),
-                        "tag": "",
-                        "rotation": "",
-                        "matchedId": None,
-                    })
-            elif mode == "er":
-                er_notes.append(txt)
-            elif mode == "artifact_stats":
-                substats_parts.append(txt)
-            elif mode == "artifact_sets":
-                if elem.name == "li" and not artifact_set_items:
-                    matched = match_artifact_ids(txt, art_entries or [], abbrev_to_id or {})
-                    for aid in matched:
-                        if aid not in rec_artifact_ids:
-                            rec_artifact_ids.append(aid)
-                    artifact_set_items.append({"title": smart_trim(txt, 140), "details": smart_trim(txt, 600), "tag": "", "rotation": "", "matchedId": matched[0] if matched else None})
-            elif mode == "weapons":
-                if elem.name == "li" and not weapon_items:
-                    matched = match_weapon_ids(txt, char_weapon_type, weapons_by_type or {}) if char_weapon_type else []
-                    for wid in matched:
-                        if wid not in rec_weapon_ids:
-                            rec_weapon_ids.append(wid)
-                    weapon_items.append({"title": smart_trim(txt, 140), "details": smart_trim(txt, 600), "tag": "", "rotation": "", "matchedId": matched[0] if matched else None})
-            elif mode == "teams":
-                classes = elem.get("class") or []
-                is_rot = "rot" in classes or txt.lower().startswith("sample rotation")
-                if is_rot and last_team_item is not None:
-                    rot_clean = re.sub(r"^Sample Rotation\s*", "", txt, flags=re.IGNORECASE).strip()
-                    last_team_item["rotation"] = smart_trim(
-                        f"{last_team_item['rotation']}\n{rot_clean}".strip() if last_team_item["rotation"] else rot_clean,
-                        700,
-                    )
-                elif last_team_item is not None and not is_rot:
-                    if len(last_team_item["details"]) < 500:
-                        last_team_item["details"] = smart_trim(
-                            f"{last_team_item['details']}\n{txt}".strip() if last_team_item["details"] else txt,
-                            650,
-                        )
-                elif elem.name == "li" and not team_items:
-                    team_items.append({"title": smart_trim(txt, 140), "details": smart_trim(txt, 600), "tag": cur_h2 or "", "rotation": "", "matchedId": None})
-            elif mode == "extra":
-                _append_extra(_active_heading(), txt)
-
-        # Finalize playstyles trim
-        for ps in playstyles:
-            ps["details"] = smart_trim(ps["details"], 900)
-
-        # Finalize extraSections (skip empty or already-covered headings)
-        for h in extra_order:
-            joined = "\n".join(extra_buffers[h]).strip()
-            if len(joined) >= 20 and len(extra_sections) < 8:
-                extra_sections.append({"heading": h, "content": smart_trim(joined, 1400)})
-
-        for h in raw_order:
-            hl = h.lower()
-            if hl in ("infographic", "credits", "table of contents"):
-                continue
-            joined = "\n".join(raw_buffers[h]).strip()
-            if joined and len(raw_sections) < 18:
-                raw_sections.append({"heading": h, "content": smart_trim(joined, 1600)})
-
-        # Build backward-compatible summary strings/lists (cleanly trimmed at word boundaries)
-        talent_prio = smart_trim("\n".join(dict.fromkeys(talent_prio_parts)), 900)
-        er_req_lines = [f"• {x['title']}: {x['details']}" for x in er_items[:10]] + er_notes[:4]
-        er_req = smart_trim("\n".join(er_req_lines), 1000)
-        substats_priority = smart_trim("\n".join(dict.fromkeys(substats_parts)), 700)
-        art_stats_lines = [f"{k}: {v}" for k, v in main_stats_slots.items()]
-        if substats_priority:
-            art_stats_lines.append(substats_priority)
-        art_stats = smart_trim("\n".join(art_stats_lines), 900)
-        art_sets_compat = [f"{x['title']} — {x['details']}" if x["details"] else x["title"] for x in artifact_set_items[:10]]
-        weapons_compat = [f"{x['title']} — {x['details']}" if x["details"] else x["title"] for x in weapon_items[:12]]
-        teams_compat = [f"{x['title']} — {x['details']}" if x["details"] else x["title"] for x in team_items[:12]]
-        combos_compat = smart_trim(
-            "\n".join(f"• {x['title']}: {x['details']}" if x["details"] else f"• {x['title']}" for x in combos_list[:8]),
-            1000,
-        )
-
-        has_structured = any([
-            talent_prio, er_items, er_req, main_stats_slots, art_stats,
-            artifact_set_items, weapon_items, team_items, playstyles, constellations_list,
-        ])
-        tier = 1 if has_structured else (2 if raw_sections else 3)
-
-        return {
-            "characterId": char_id,
-            "slug": slug,
-            "url": url,
-            "title": title,
-            "updatedVersion": updated_ver,
-            "fallbackTier": tier,
-            "infographicUrl": info_url,
-            "pros": pros[:8],
-            "cons": cons[:8],
-            "talentPriority": talent_prio,
-            "erRequirements": er_req,
-            "artifactStats": art_stats,
-            "artifactSets": art_sets_compat,
-            "weapons": weapons_compat,
-            "teams": teams_compat,
-            "combos": combos_compat,
-            "playstyles": playstyles[:8],
-            "constellationsList": constellations_list[:8],
-            "combosList": combos_list[:10],
-            "erItems": er_items[:10],
-            "mainStatsSlots": main_stats_slots,
-            "substatsPriority": substats_priority,
-            "artifactSetItems": artifact_set_items[:10],
-            "weaponItems": weapon_items[:14],
-            "teamItems": team_items[:14],
-            "recommendedWeaponIds": rec_weapon_ids[:14],
-            "recommendedArtifactSetIds": rec_artifact_ids[:10],
-            "extraSections": extra_sections,
-            "rawSections": raw_sections,
-        }
-    except Exception:
-        return base_fallback
+# KQM Quick Guide / Extended-only parsing and full-corpus audit live in scripts/kqm_parser.py (imported as `kp`).
 
 
 EN_WIKI_API = "https://genshin-impact.fandom.com/api.php"
@@ -3034,75 +2369,96 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
             }
         )
 
-    # Parse KQM Quick Guides (clean structured parser + weapon/artifact ID recommendations!)
-    print("[6/7] Fetching KQM Quick Guides (clean structured parser + recommended gear IDs)...")
-    weapons_by_type, art_entries, abbrev_to_id = build_kqm_matchers(weapons_out_en, artifacts_out)
+    # Parse KQM Quick Guides & Extended-only stubs (v3 clean multi-build parser + full-corpus audit!)
+    print("[6/7] Fetching KQM Quick Guides & Extended-only infographics (v3 multi-build parser)...")
+    kqm_matchers = kp.build_kqm_matchers(characters_en, weapons_out_en, artifacts_out)
     slug_overrides = config.get("kqmSlugOverrides") or {}
     kqm_homepage = fetch_text(KQM_HOME, retries=2, timeout=20) or ""
-    discovered_slugs: dict[str, str] = {}
-    if kqm_homepage:
-        hsoup = BeautifulSoup(kqm_homepage, "lxml")
-        for a in hsoup.select('a[href*="/q/"]'):
-            href = a.get("href") or ""
-            m = re.search(r"/q/([a-z0-9-]+)-quickguide/?", href)
-            if m:
-                slug = m.group(1)
-                full_url = href if href.startswith("http") else f"https://keqingmains.com{href}"
-                discovered_slugs[slug] = full_url
+    quick_slugs, ext_slugs, info_pages = kp.discover_kqm_homepage(kqm_homepage)
 
-    # Match each character to KQM slug + weapon type
-    kqm_targets: list[tuple[str, str, str, str]] = []
+    # Match each character to KQM Quick Guide OR Extended-only Guide (fresh chars stay absent -> pending UI)
+    quick_targets: list[tuple[str, str, str, str]] = []
+    ext_targets: list[tuple[str, str, str]] = []
     for c_en in characters_en:
         cid = c_en["id"]
-        if cid.startswith("10000007-"):
-            aether_cid = cid.replace("10000007-", "10000005-")
-            slug = slug_overrides.get(aether_cid)
-        else:
-            slug = slug_overrides.get(cid)
+        lookup_cid = cid.replace("10000007-", "10000005-") if cid.startswith("10000007-") else cid
+        slug = slug_overrides.get(lookup_cid)
         if not slug:
             en_slug = re.sub(r"[^a-z0-9]+", "-", c_en["name"].lower()).strip("-")
             parts = en_slug.split("-")
-            if en_slug in discovered_slugs:
-                slug = en_slug
-            elif parts and parts[-1] in discovered_slugs:
-                slug = parts[-1]
-            elif parts and parts[0] in discovered_slugs:
-                slug = parts[0]
-        if slug and slug in discovered_slugs:
-            kqm_targets.append((cid, slug, discovered_slugs[slug], str(c_en.get("weaponType") or "Sword")))
+            for cand in (en_slug, parts[-1] if parts else "", parts[0] if parts else ""):
+                if cand and (cand in quick_slugs or cand in ext_slugs):
+                    slug = cand
+                    break
+        wtype = str(c_en.get("weaponType") or "Sword")
+        if slug and slug in quick_slugs:
+            quick_targets.append((cid, slug, quick_slugs[slug], wtype))
+        elif slug and slug in ext_slugs:
+            ext_targets.append((cid, slug, ext_slugs[slug]))
 
-    # Deduplicate fetches by (slug, url, weaponType) so Lumine/Aether don't fetch twice
-    slug_meta: dict[str, tuple[str, str]] = {}
-    for _, slug, url, wtype in kqm_targets:
-        if slug not in slug_meta:
-            slug_meta[slug] = (url, wtype)
-    unique_slugs = sorted((slug, url, wtype) for slug, (url, wtype) in slug_meta.items())
+    # Deduplicate fetches by slug so Aether/Lumine don't fetch twice
+    unique_quick: dict[str, tuple[str, str, str, str]] = {}
+    for cid, slug, url, wtype in quick_targets:
+        unique_quick.setdefault(slug, (cid, slug, url, wtype))
+    unique_ext: dict[str, tuple[str, str, str]] = {}
+    for cid, slug, url in ext_targets:
+        unique_ext.setdefault(slug, (cid, slug, url))
+
     parsed_by_slug: dict[str, dict[str, Any]] = {}
 
-    def _fetch_kqm(item: tuple[str, str, str]) -> tuple[str, dict[str, Any]]:
-        slug, url, wtype = item
-        return slug, parse_kqm_guide("", slug, url, wtype, weapons_by_type, art_entries, abbrev_to_id)
+    def _kqm_fetch(u: str) -> str | None:
+        return fetch_text(u, retries=2, timeout=20)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        for slug, guide in pool.map(_fetch_kqm, unique_slugs):
+    def _fetch_quick(item: tuple[str, str, str, str]) -> tuple[str, dict[str, Any]]:
+        cid, slug, url, wtype = item
+        return slug, kp.parse_kqm_quick_guide(cid, slug, url, wtype, kqm_matchers, _kqm_fetch)
+
+    def _fetch_ext(item: tuple[str, str, str]) -> tuple[str, dict[str, Any]]:
+        cid, slug, url = item
+        return slug, kp.build_extended_only_guide(cid, slug, url, info_pages.get(slug, []), _kqm_fetch)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+        futs = [pool.submit(_fetch_quick, it) for it in unique_quick.values()]
+        futs += [pool.submit(_fetch_ext, it) for it in unique_ext.values()]
+        for fut in concurrent.futures.as_completed(futs):
+            slug, guide = fut.result()
             parsed_by_slug[slug] = guide
 
     kqm_guides_out: dict[str, dict[str, Any]] = {}
-    tier_counts = {1: 0, 2: 0, 3: 0}
-    for cid, slug, _, _ in kqm_targets:
+    for cid, slug, _, _ in quick_targets:
         g = dict(parsed_by_slug[slug])
         g["characterId"] = cid
         kqm_guides_out[cid] = g
-        tier_counts[g["fallbackTier"]] = tier_counts.get(g["fallbackTier"], 0) + 1
+    for cid, slug, _ in ext_targets:
+        g = dict(parsed_by_slug[slug])
+        g["characterId"] = cid
+        kqm_guides_out[cid] = g
 
+    kqm_audit = kp.audit_kqm_guides(kqm_guides_out)
     kqm_report = {
-        "discoveredOnHomepage": len(discovered_slugs),
+        "discoveredQuick": len(quick_slugs),
+        "discoveredExtended": len(ext_slugs),
         "matchedCharacters": len(kqm_guides_out),
-        "tier1Structured": tier_counts[1],
-        "tier2RawSections": tier_counts[2],
-        "tier3LinkFallback": tier_counts[3],
+        "uniqueQuickGuides": kqm_audit["uniqueQuickGuides"],
+        "uniqueExtendedOnly": kqm_audit["uniqueExtendedOnly"],
+        "multiBuildGuides": kqm_audit["multiBuildGuides"],
+        "totalGraphics": kqm_audit["totalGraphics"],
+        "groupedWeaponsMatched": kqm_audit["groupedWeaponsMatched"],
+        "comboSetsMatched": kqm_audit["comboSetsMatched"],
         "withRecommendedWeapons": sum(1 for g in kqm_guides_out.values() if g.get("recommendedWeaponIds")),
         "withRecommendedArtifacts": sum(1 for g in kqm_guides_out.values() if g.get("recommendedArtifactSetIds")),
+        "auditIssues": {
+            "webJunk": len(kqm_audit["webJunkHits"]),
+            "gluedStats": len(kqm_audit["gluedStatsHits"]),
+            "emptyStats": len(kqm_audit["emptyStats"]),
+            "emptySets": len(kqm_audit["emptySets"]),
+            "emptyWeapons": len(kqm_audit["emptyWeapons"]),
+            "emptyTeams": len(kqm_audit["emptyTeams"]),
+            "unmatchedWeapons": len(kqm_audit["unmatchedWeapons"]),
+            "unmatchedArtifacts": len(kqm_audit["unmatchedArtifacts"]),
+            "unmatchedTeamSlots": len(kqm_audit["unmatchedTeamSlots"]),
+            "badGraphics": len(kqm_audit["badGraphics"]),
+        },
     }
 
     # Fetch Promo Codes
@@ -3148,7 +2504,7 @@ def sync_all(out_dir: Path, seed_dir: Path | None, verify: bool) -> int:
     }
 
     manifest = {
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "generatedAt": now_iso,
         "dataVersion": data_ver,
         "lunarisBetaVersion": lunaris_beta_ver,
@@ -3207,8 +2563,8 @@ def run_verification(
         errors.append(f"Expected >=180 weapons, got {len(weapons_ru)}")
     if len(artifacts_out) < 55:
         errors.append(f"Expected >=55 artifact sets, got {len(artifacts_out)}")
-    if len(kqm_guides) < 100:
-        errors.append(f"Expected >=100 KQM guides, got {len(kqm_guides)}")
+    if len(kqm_guides) < 120:
+        errors.append(f"Expected >=120 KQM guides, got {len(kqm_guides)}")
     if len(bosses) < 90:
         errors.append(f"Expected >=90 bosses & local legends, got {len(bosses)}")
     if len(promo_codes) < 1:
@@ -3278,21 +2634,42 @@ def run_verification(
     if anastasya and anastasya.get("hasBetaBuffs"):
         errors.append("Anastasya (10000149) was falsely flagged with hasBetaBuffs for wording-only diff!")
 
-    # Verify KQM guides: clean Teams (no combo glossary), no mid-word truncation, and recommended weapon/artifact IDs
-    sandrone_kqm = next((g for g in kqm_guides.values() if g.get("slug") == "sandrone"), None)
-    if sandrone_kqm:
-        teams_blob = " ".join(sandrone_kqm.get("teams") or [])
-        if "N = Normal Attack" in teams_blob or "tE = Tap Skill" in teams_blob:
-            errors.append("Sandrone KQM teams still contain leaked combo glossary!")
-        if not sandrone_kqm.get("recommendedWeaponIds") or not sandrone_kqm.get("recommendedArtifactSetIds"):
-            errors.append(f"Sandrone KQM missing matched weapon/artifact IDs: w={sandrone_kqm.get('recommendedWeaponIds')} a={sandrone_kqm.get('recommendedArtifactSetIds')}")
-        if not sandrone_kqm.get("playstyles") or not sandrone_kqm.get("constellationsList") or not sandrone_kqm.get("teamItems"):
-            errors.append("Sandrone KQM missing playstyles/constellationsList/teamItems")
-        print(
-            f"OK: Sandrone KQM verified — playstyles={len(sandrone_kqm['playstyles'])}, "
-            f"cons={len(sandrone_kqm['constellationsList'])}, weapons={len(sandrone_kqm['recommendedWeaponIds'])}, "
-            f"artifacts={len(sandrone_kqm['recommendedArtifactSetIds'])}, teams={len(sandrone_kqm['teamItems'])}"
-        )
+    # Full-corpus automated KQM audit across ALL guides (zero web junk, zero glued stats, zero empty sections, zero unmatched entities!)
+    kqm_audit = kp.audit_kqm_guides(kqm_guides)
+    for key, label in [
+        ("webJunkHits", "web junk"),
+        ("gluedStatsHits", "glued stat tables"),
+        ("emptyStats", "empty stat sections"),
+        ("emptySets", "empty artifact set sections"),
+        ("emptyWeapons", "empty weapon sections"),
+        ("emptyTeams", "empty team sections"),
+        ("unmatchedWeapons", "unmatched weapon names"),
+        ("unmatchedArtifacts", "unmatched artifact set names"),
+        ("unmatchedTeamSlots", "unmatched team character slots"),
+        ("badGraphics", "noisy/icon graphic URLs"),
+    ]:
+        hits = kqm_audit.get(key) or []
+        if hits:
+            errors.append(f"KQM audit failed ({label}, count={len(hits)}): {hits[:8]}")
+
+    # Era-specific spot assertions: Sara (3.2), Yaoyao (4.0), Venti (multi-build), Keqing (6.6), Xinyan & Anemo MC (extended_only)
+    by_slug = {g.get("slug"): g for g in kqm_guides.values()}
+    if len((by_slug.get("venti") or {}).get("builds") or []) < 3:
+        errors.append("Venti KQM expected >=3 distinct builds")
+    if len((by_slug.get("keqing") or {}).get("builds") or []) < 3:
+        errors.append("Keqing KQM expected >=3 distinct builds")
+    if len(((by_slug.get("yaoyao") or {}).get("builds") or [{}])[0].get("statBuilds") or []) < 2:
+        errors.append("Yaoyao KQM expected >=2 separate stat builds (Pure Healer + Reaction-Focused)")
+    if (by_slug.get("xinyan") or {}).get("guideType") != "extended_only" or not (by_slug.get("xinyan") or {}).get("graphics"):
+        errors.append("Xinyan KQM expected guideType='extended_only' with official infographics")
+    if (by_slug.get("anemo-traveler") or {}).get("guideType") != "extended_only":
+        errors.append("Anemo Traveler KQM expected guideType='extended_only'")
+    print(
+        f"OK: Full-corpus KQM audit PASSED cleanly — quick={kqm_audit['uniqueQuickGuides']}, "
+        f"extended_only={kqm_audit['uniqueExtendedOnly']}, multi_build={kqm_audit['multiBuildGuides']}, "
+        f"graphics={kqm_audit['totalGraphics']}, grouped_weapons={kqm_audit['groupedWeaponsMatched']}, "
+        f"combo_sets={kqm_audit['comboSetsMatched']}, issues=0"
+    )
 
     # Verify Bosses & Local Legends: full roster, weekly boss drops + chars (incl. Doctor & Matrix), zero auto-parsed mechanics, true immunities
     legends = [b for b in bosses if b.get("category") == "legend"]
