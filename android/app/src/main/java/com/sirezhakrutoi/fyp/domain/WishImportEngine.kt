@@ -241,8 +241,24 @@ object WishImportEngine {
             if (foundPaimon) sourceLabel = "Paimon.moe"
         }
 
-        require(imported.isNotEmpty()) { "Не найдены записи молитв (поддерживаются Paimon.moe JSON и UIGF v3/v4)" }
+        require(imported.isNotEmpty()) { "Не найдены записи молитв (поддерживаются Paimon.moe .xlsx / JSON и UIGF v3/v4)" }
         mergeAndRecalculate(existingRecords, imported, standard5StarNamesLower, sourceLabel)
+    }
+
+    /** Returns true when raw bytes start with a ZIP/OOXML (.xlsx) signature. */
+    fun isZipOrXlsxBytes(bytes: ByteArray): Boolean = PaimonXlsxParser.isZipBytes(bytes)
+
+    /**
+     * Imports wish history directly from a Paimon.moe Excel export (.xlsx) across all 5 banner sheets
+     * and recalculates pity + Capturing Radiance identically to JSON/UIGF imports.
+     */
+    fun importFromXlsx(
+        xlsxBytes: ByteArray,
+        existingRecords: List<WishRecordEntity>,
+        standard5StarNamesLower: Set<String>,
+    ): Result<WishImportResult> = runCatching {
+        val imported = PaimonXlsxParser.parse(xlsxBytes)
+        mergeAndRecalculate(existingRecords, imported, standard5StarNamesLower, "Paimon.moe Excel (.xlsx)")
     }
 
     private fun parseUigfList(list: JsonArray, out: MutableList<WishRecordEntity>) {

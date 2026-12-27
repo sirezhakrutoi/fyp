@@ -69,12 +69,19 @@ fun WishImportModal(
         }
     }
 
-    val importJsonLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+    val importFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            val raw = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             }.getOrNull()
-            if (!raw.isNullOrBlank()) vm.importWishesFromJson(raw)
+            if (bytes != null && bytes.isNotEmpty()) {
+                if (WishImportEngine.isZipOrXlsxBytes(bytes)) {
+                    vm.importWishesFromXlsx(bytes)
+                } else {
+                    val raw = bytes.toString(Charsets.UTF_8)
+                    if (raw.isNotBlank()) vm.importWishesFromJson(raw)
+                }
+            }
         }
     }
 
@@ -192,15 +199,25 @@ fun WishImportModal(
 
         Spacer(Modifier.height(14.dp))
         Text(
-            text = if (ru) "2. Файл Paimon.moe JSON или UIGF v3 / v4" else "2. Paimon.moe JSON or UIGF v3 / v4 File",
+            text = if (ru) "2. Файл Paimon.moe (.xlsx / .json) или UIGF v3 / v4" else "2. Paimon.moe (.xlsx / .json) or UIGF v3 / v4 File",
             style = MaterialTheme.typography.titleSmall,
             color = FypColors.Gold,
         )
         Spacer(Modifier.height(8.dp))
         FypOutlinedButton(
-            text = if (ru) "Импортировать .json (Paimon.moe / UIGF)" else "Import .json (Paimon.moe / UIGF)",
+            text = if (ru) "Импортировать .xlsx / .json (Paimon.moe / UIGF)" else "Import .xlsx / .json (Paimon.moe / UIGF)",
             icon = Icons.Rounded.FileUpload,
-            onClick = { importJsonLauncher.launch(arrayOf("application/json", "text/*")) },
+            onClick = {
+                importFileLauncher.launch(
+                    arrayOf(
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        "application/json",
+                        "application/octet-stream",
+                        "text/*",
+                        "*/*",
+                    ),
+                )
+            },
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))

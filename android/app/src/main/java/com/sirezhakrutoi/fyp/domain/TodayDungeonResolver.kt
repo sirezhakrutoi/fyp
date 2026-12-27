@@ -59,6 +59,32 @@ object TodayDungeonResolver {
     }
 
     /**
+     * Returns a stable daily key (e.g. "EU:2026-12-27") representing the current Genshin server day,
+     * automatically flipping at 04:00 AM of the chosen server (EU UTC+1, Asia UTC+8, NA UTC-5).
+     */
+    fun currentServerDayKey(server: String, nowInstant: Instant = Instant.now()): String {
+        val serverCode = when (server.uppercase()) {
+            "ASIA" -> "ASIA"
+            "NA", "AMERICA" -> "NA"
+            else -> "EU"
+        }
+        val serverTime = nowInstant.atOffset(serverOffset(serverCode))
+        val effectiveDate = (if (serverTime.hour < 4) serverTime.minusDays(1) else serverTime).toLocalDate()
+        return "$serverCode:$effectiveDate"
+    }
+
+    /**
+     * Returns true when the user has not yet tapped HoYoLAB daily check-in during the current server day.
+     */
+    fun isHoyolabCheckInPending(
+        lastCheckInDayKey: String,
+        server: String,
+        nowInstant: Instant = Instant.now(),
+    ): Boolean {
+        return lastCheckInDayKey.trim() != currentServerDayKey(server, nowInstant)
+    }
+
+    /**
      * Returns a stable weekly key (e.g. "EU:2026-12-21") representing the Monday date of the
      * current server week, automatically flipping at Monday 04:00 AM of the chosen server!
      */

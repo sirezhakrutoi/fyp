@@ -31,6 +31,7 @@ data class AppSettings(
     val seedUnpacked: Boolean = false,
     val lastUpdateCheckMs: Long = 0L,
     val skippedUpdateVersion: String = "",
+    val lastHoyolabCheckInDayKey: String = "",
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -49,6 +50,7 @@ class PreferencesRepository(private val context: Context) {
         val SEED_UNPACKED = booleanPreferencesKey("seed_unpacked")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
         val SKIPPED_UPDATE_VERSION = stringPreferencesKey("skipped_update_version")
+        val LAST_HOYOLAB_CHECKIN_DAY = stringPreferencesKey("last_hoyolab_checkin_day")
     }
 
     private fun defaultSystemLanguage(): String {
@@ -72,6 +74,7 @@ class PreferencesRepository(private val context: Context) {
             seedUnpacked = prefs[Keys.SEED_UNPACKED] ?: false,
             lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
             skippedUpdateVersion = prefs[Keys.SKIPPED_UPDATE_VERSION] ?: "",
+            lastHoyolabCheckInDayKey = prefs[Keys.LAST_HOYOLAB_CHECKIN_DAY] ?: "",
         )
     }
 
@@ -135,6 +138,10 @@ class PreferencesRepository(private val context: Context) {
         context.fypDataStore.edit { it[Keys.SKIPPED_UPDATE_VERSION] = version }
     }
 
+    suspend fun setLastHoyolabCheckInDay(dayKey: String) {
+        context.fypDataStore.edit { it[Keys.LAST_HOYOLAB_CHECKIN_DAY] = dayKey }
+    }
+
     suspend fun restoreFromBackup(settings: AppSettings) {
         context.fypDataStore.edit {
             it[Keys.LANGUAGE] = settings.language
@@ -146,6 +153,7 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.LINK_BROWSER_MODE] = settings.linkBrowserMode
             it[Keys.HIDE_NOVICE] = settings.hideNoviceBanner
             it[Keys.HIDE_COMPLETED_DUNGEONS] = settings.hideCompletedDungeons
+            it[Keys.LAST_HOYOLAB_CHECKIN_DAY] = settings.lastHoyolabCheckInDayKey
         }
     }
 

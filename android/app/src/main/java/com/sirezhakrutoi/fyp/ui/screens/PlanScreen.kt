@@ -32,13 +32,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
@@ -76,7 +76,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,6 +121,7 @@ import com.sirezhakrutoi.fyp.domain.WaterfallPlannerEngine
 import com.sirezhakrutoi.fyp.domain.WaterfallSubtaskAllocation
 import com.sirezhakrutoi.fyp.domain.WaterfallXpAllocation
 import com.sirezhakrutoi.fyp.ui.FypViewModel
+import com.sirezhakrutoi.fyp.ui.components.ArtifactStatsEditorModal
 import com.sirezhakrutoi.fyp.ui.components.FypCard
 import com.sirezhakrutoi.fyp.ui.components.FypGameModal
 import com.sirezhakrutoi.fyp.ui.components.FypOutlinedButton
@@ -135,6 +135,7 @@ import com.sirezhakrutoi.fyp.ui.theme.FypDimens
 import com.sirezhakrutoi.fyp.ui.theme.tnum
 import kotlinx.coroutines.delay
 import java.text.NumberFormat
+import java.time.Instant
 import java.util.Locale
 import kotlin.math.ceil
 
@@ -333,12 +334,49 @@ fun PlanScreen(vm: FypViewModel) {
             IconButton(onClick = { vm.openMap(true) }) {
                 Icon(Icons.Rounded.Map, contentDescription = if (ru) "Карта AppSample" else "AppSample Map", tint = FypColors.TextSecondary)
             }
-            IconButton(
-                onClick = {
-                    ExternalLinksHelper.openUrl(context, ExternalLinksHelper.HOYOLAB_CHECKIN_URL, settings.linkBrowserMode)
-                },
+            val hoyolabPending = remember(settings.lastHoyolabCheckInDayKey, settings.server, nowMs) {
+                TodayDungeonResolver.isHoyolabCheckInPending(
+                    lastCheckInDayKey = settings.lastHoyolabCheckInDayKey,
+                    server = settings.server,
+                    nowInstant = Instant.ofEpochMilli(nowMs),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .then(
+                        if (hoyolabPending) {
+                            Modifier
+                                .background(FypColors.Gold.copy(alpha = 0.20f))
+                                .border(1.25.dp, FypColors.Gold.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clickable {
+                        vm.markHoyolabCheckedInToday()
+                        ExternalLinksHelper.openUrl(context, ExternalLinksHelper.HOYOLAB_CHECKIN_URL, settings.linkBrowserMode)
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.EventAvailable, contentDescription = "HoYoLAB", tint = FypColors.TextSecondary)
+                Icon(
+                    imageVector = Icons.Rounded.EventAvailable,
+                    contentDescription = if (ru) "HoYoLAB отметка" else "HoYoLAB Check-In",
+                    tint = if (hoyolabPending) FypColors.Gold else FypColors.TextSecondary,
+                    modifier = Modifier.size(22.dp),
+                )
+                if (hoyolabPending) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 4.dp, end = 4.dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(FypColors.SemWarn)
+                            .border(1.2.dp, FypColors.Canvas, CircleShape),
+                    )
+                }
             }
             IconButton(onClick = { vm.setFypMenuVisible(true) }) {
                 Icon(Icons.Rounded.Menu, contentDescription = if (ru) "Меню FYP" else "FYP Menu", tint = FypColors.TextSecondary)
@@ -1256,162 +1294,42 @@ fun PlanScreen(vm: FypViewModel) {
         if (task == null) {
             editingArtifactStatsTaskId = null
         } else {
-            val meta = remember(task.id) { task.parsedMeta() }
-            val initSlots = remember(task.id) { meta.normalizedArtifactSlots() }
-            var sandsStat by remember(task.id) {
-                mutableStateOf(initSlots.firstOrNull { it.slot == "sands" }?.effectiveMainStatCode().orEmpty())
-            }
-            var gobletStat by remember(task.id) {
-                mutableStateOf(initSlots.firstOrNull { it.slot == "goblet" }?.effectiveMainStatCode().orEmpty())
-            }
-            var circletStat by remember(task.id) {
-                mutableStateOf(initSlots.firstOrNull { it.slot == "circlet" }?.effectiveMainStatCode().orEmpty())
-            }
-            val selectedSubStats = remember(task.id) {
-                mutableStateListOf<String>().apply {
-                    meta.artifactSubStats
-                        .mapNotNull { ArtifactStatCatalog.normalizeStatCode(it).ifBlank { null } }
-                        .distinct()
-                        .forEach { add(it) }
-                }
-            }
-            var noteInput by remember(task.id) { mutableStateOf(meta.artifactNote) }
-
-            FypGameModal(
-                title = if (ru) "Статы артефактов" else "Artifact Stats",
+            val meta = remember(task.id, task.goalMetaJson) { task.parsedMeta() }
+            val initSlots = remember(task.id, meta) { meta.normalizedArtifactSlots() }
+            ArtifactStatsEditorModal(
                 subtitle = task.title,
+                initialSands = initSlots.firstOrNull { it.slot == "sands" }?.effectiveMainStatCode().orEmpty(),
+                initialGoblet = initSlots.firstOrNull { it.slot == "goblet" }?.effectiveMainStatCode().orEmpty(),
+                initialCirclet = initSlots.firstOrNull { it.slot == "circlet" }?.effectiveMainStatCode().orEmpty(),
+                initialSubStats = meta.artifactSubStats,
+                initialNote = meta.artifactNote,
+                ru = ru,
                 onDismiss = { editingArtifactStatsTaskId = null },
-            ) {
-                // Fixed slots (Flower = HP, Plume = ATK)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    FixedArtifactSlotBadge(
-                        slotLabel = if (ru) "Цветок" else "Flower",
-                        statLabel = "HP",
-                        modifier = Modifier.weight(1f),
-                    )
-                    FixedArtifactSlotBadge(
-                        slotLabel = if (ru) "Перо" else "Plume",
-                        statLabel = if (ru) "АТК" else "ATK",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = if (ru) "Мейнстаты (выбор из списка)" else "Mainstats (dropdowns)",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = FypColors.Gold,
-                )
-                Spacer(Modifier.height(6.dp))
-
-                ArtifactStatDropdownRow(
-                    slotLabel = if (ru) "Часы" else "Sands",
-                    selectedCode = sandsStat,
-                    options = ArtifactStatCatalog.SANDS_MAIN_STATS,
-                    ru = ru,
-                    onSelect = { sandsStat = it },
-                )
-                Spacer(Modifier.height(6.dp))
-                ArtifactStatDropdownRow(
-                    slotLabel = if (ru) "Кубок" else "Goblet",
-                    selectedCode = gobletStat,
-                    options = ArtifactStatCatalog.GOBLET_MAIN_STATS,
-                    ru = ru,
-                    onSelect = { gobletStat = it },
-                )
-                Spacer(Modifier.height(6.dp))
-                ArtifactStatDropdownRow(
-                    slotLabel = if (ru) "Корона" else "Circlet",
-                    selectedCode = circletStat,
-                    options = ArtifactStatCatalog.CIRCLET_MAIN_STATS,
-                    ru = ru,
-                    onSelect = { circletStat = it },
-                )
-
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = if (ru) "Приоритет сабстатов" else "Substat Priority",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = FypColors.Gold,
-                )
-                Spacer(Modifier.height(6.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    ArtifactStatCatalog.ALL_SUB_STATS.forEach { code ->
-                        val active = code in selectedSubStats
-                        Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = if (active) FypColors.Parchment else FypColors.Surface,
-                            border = BorderStroke(1.dp, if (active) FypColors.Gold else FypColors.BorderFrame),
-                            modifier = Modifier
-                                .heightIn(min = 34.dp)
-                                .clickable {
-                                    if (active) selectedSubStats.remove(code) else selectedSubStats.add(code)
-                                },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (active) {
-                                    Icon(Icons.Rounded.Check, null, tint = FypColors.ParchmentInk, modifier = Modifier.size(14.dp))
-                                }
-                                Text(
-                                    text = ArtifactStatCatalog.localizeStat(code, ru, compact = false),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = if (active) FypColors.ParchmentInk else FypColors.TextPrimary,
-                                )
-                            }
+                onSave = { sandsStat, gobletStat, circletStat, selectedSubStats, noteInput ->
+                    // Read fresh slots from current task so we never overwrite slot checkmarks!
+                    val latestMeta = (tasks.firstOrNull { it.task.id == targetTaskId }?.task ?: task).parsedMeta()
+                    val latestSlots = latestMeta.normalizedArtifactSlots()
+                    val updatedSlots = latestSlots.map { sl ->
+                        when (sl.slot) {
+                            "flower" -> sl.copy(mainStat = "HP", desiredStat = "")
+                            "plume" -> sl.copy(mainStat = "ATK", desiredStat = "")
+                            "sands" -> sl.copy(mainStat = sandsStat, desiredStat = "")
+                            "goblet" -> sl.copy(mainStat = gobletStat, desiredStat = "")
+                            "circlet" -> sl.copy(mainStat = circletStat, desiredStat = "")
+                            else -> sl
                         }
                     }
-                }
-
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = noteInput,
-                    onValueChange = { noteInput = it.take(120) },
-                    label = { Text(if (ru) "Короткая заметка (опционально)" else "Short note (optional)") },
-                    singleLine = true,
-                    colors = fypModalFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Spacer(Modifier.height(12.dp))
-                FypParchmentButton(
-                    text = if (ru) "Сохранить статы" else "Save Stats",
-                    onClick = {
-                        // Read fresh slots from current task so we never overwrite slot checkmarks!
-                        val latestMeta = (tasks.firstOrNull { it.task.id == targetTaskId }?.task ?: task).parsedMeta()
-                        val latestSlots = latestMeta.normalizedArtifactSlots()
-                        val updatedSlots = latestSlots.map { sl ->
-                            when (sl.slot) {
-                                "flower" -> sl.copy(mainStat = "HP", desiredStat = "")
-                                "plume" -> sl.copy(mainStat = "ATK", desiredStat = "")
-                                "sands" -> sl.copy(mainStat = sandsStat, desiredStat = "")
-                                "goblet" -> sl.copy(mainStat = gobletStat, desiredStat = "")
-                                "circlet" -> sl.copy(mainStat = circletStat, desiredStat = "")
-                                else -> sl
-                            }
-                        }
-                        vm.updateTaskGoalMeta(
-                            task,
-                            latestMeta.copy(
-                                artifactSlots = updatedSlots,
-                                artifactSubStats = selectedSubStats.toList(),
-                                artifactNote = noteInput.trim(),
-                            ),
-                        )
-                        editingArtifactStatsTaskId = null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+                    vm.updateTaskGoalMeta(
+                        task,
+                        latestMeta.copy(
+                            artifactSlots = updatedSlots,
+                            artifactSubStats = selectedSubStats,
+                            artifactNote = noteInput,
+                        ),
+                    )
+                    editingArtifactStatsTaskId = null
+                },
+            )
         }
     }
 
@@ -1924,103 +1842,6 @@ private fun FarmableNowRow(
                     text = if (ru) "${item.missingCount} сл." else "${item.missingCount} sl.",
                     style = MaterialTheme.typography.labelSmall.tnum().copy(fontWeight = FontWeight.SemiBold),
                     color = FypColors.TextSecondary,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FixedArtifactSlotBadge(
-    slotLabel: String,
-    statLabel: String,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(7.dp))
-            .background(FypColors.Surface)
-            .border(1.dp, FypColors.BorderSubtle, RoundedCornerShape(7.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(slotLabel, style = MaterialTheme.typography.labelMedium, color = FypColors.TextSecondary)
-        Text(statLabel, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = FypColors.TextPrimary)
-    }
-}
-
-@Composable
-private fun ArtifactStatDropdownRow(
-    slotLabel: String,
-    selectedCode: String,
-    options: List<String>,
-    ru: Boolean,
-    onSelect: (String) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val displayValue = if (selectedCode.isBlank()) {
-        if (ru) "Не выбрано" else "Not set"
-    } else {
-        ArtifactStatCatalog.localizeStat(selectedCode, ru, compact = false)
-    }
-
-    Box(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 42.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(FypColors.Surface)
-                .border(1.dp, if (selectedCode.isNotBlank()) FypColors.Gold.copy(alpha = 0.6f) else FypColors.BorderFrame, RoundedCornerShape(8.dp))
-                .clickable { expanded = true }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = slotLabel,
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                color = FypColors.TextSecondary,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = displayValue,
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (selectedCode.isNotBlank()) FypColors.Gold else FypColors.TextMuted,
-                )
-                Icon(Icons.Rounded.ArrowDropDown, null, tint = FypColors.TextSecondary, modifier = Modifier.size(20.dp))
-            }
-        }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            containerColor = FypColors.ModalSurface,
-        ) {
-            DropdownMenuItem(
-                text = { Text(if (ru) "Не выбрано" else "Not set", color = FypColors.TextMuted) },
-                onClick = {
-                    onSelect("")
-                    expanded = false
-                },
-            )
-            options.forEach { code ->
-                val isSelected = code == selectedCode
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = ArtifactStatCatalog.localizeStat(code, ru, compact = false),
-                            color = if (isSelected) FypColors.Gold else FypColors.TextPrimary,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        )
-                    },
-                    trailingIcon = if (isSelected) {
-                        { Icon(Icons.Rounded.Check, null, tint = FypColors.Gold, modifier = Modifier.size(16.dp)) }
-                    } else null,
-                    onClick = {
-                        onSelect(code)
-                        expanded = false
-                    },
                 )
             }
         }

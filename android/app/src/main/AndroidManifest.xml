@@ -50,11 +50,13 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
 
-            <!-- Accept shared .json files (Plan, GOOD, Paimon.moe/UIGF, Backup) -->
+            <!-- Accept shared .json and .xlsx files (Plan, GOOD, Paimon.moe Excel/JSON, UIGF, Backup) -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/json" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                <data android:mimeType="application/octet-stream" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -63,6 +65,7 @@
                 <data android:scheme="content" />
                 <data android:scheme="file" />
                 <data android:mimeType="application/json" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
             </intent-filter>
         </activity>
     </application>

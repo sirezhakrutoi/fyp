@@ -97,8 +97,8 @@ data class LoadingOverlayState(
 
 data class CalcConfigState(
     val mode: CalcMode = CalcMode.CHARACTER,
-    val selectedCharacterId: String = "10000098", // Clorinde fallback until dataset loads
-    val selectedWeaponId: String = "11521",       // Exaiphanes Blade
+    val selectedCharacterId: String? = null,      // Clean empty start on fresh app launch
+    val selectedWeaponId: String? = null,         // Clean empty start on fresh app launch
     val currentLevel: Int = 1,
     val currentAscended: Boolean = false,
     val targetLevel: Int = 90,
@@ -106,6 +106,7 @@ data class CalcConfigState(
     val highCapTarget: Int = 90,                  // 90, 95, or 100
     val currentTalents: Triple<Int, Int, Int> = Triple(1, 1, 1),
     val targetTalents: Triple<Int, Int, Int> = Triple(1, 10, 10),
+    val moraOwnedInput: String = "",
 )
 
 class FypViewModel(application: Application) : AndroidViewModel(application) {
@@ -274,10 +275,11 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
             if (needsUnpack) {
                 _loadingOverlay.value = LoadingOverlayState(visible = false)
             }
-            // Pick a valid character in calculator if default isn't present
+            // Keep Calculator clean (unselected) on fresh launch; only clear a stale non-null ID if removed
+            val curCharId = _calcConfig.value.selectedCharacterId
             val chars = loaded.characters(curSettings.language, curSettings.showBeta)
-            if (chars.isNotEmpty() && chars.none { it.id == _calcConfig.value.selectedCharacterId }) {
-                _calcConfig.value = _calcConfig.value.copy(selectedCharacterId = chars.first().id)
+            if (curCharId != null && chars.none { it.id == curCharId }) {
+                _calcConfig.value = _calcConfig.value.copy(selectedCharacterId = null)
             }
             // Schedule resin alerts cleanly on startup if enabled
             ResinNotificationScheduler.reschedule(
@@ -1143,6 +1145,7 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importWishesFromJson(rawJson: String) = viewModelScope.launch {
+        awaitLoadedDataset()
         val lang = settings.value.language
         val existing = db.wishDao().getAllWishesChronological()
         val result = withContext(Dispatchers.Default) {
@@ -1165,8 +1168,41 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun importWishesFromXlsx(xlsxBytes: ByteArray) = viewModelScope.launch {
+        awaitLoadedDataset()
+        val lang = settings.value.language
+        val existing = db.wishDao().getAllWishesChronological()
+        val result = withContext(Dispatchers.Default) {
+            WishImportEngine.importFromXlsx(xlsxBytes, existing, standard5StarNamesLower())
+        }
+        result.onSuccess { res ->
+            withContext(Dispatchers.IO) {
+                db.withTransaction {
+                    db.wishDao().upsertWishes(res.mergedRecords)
+                    db.wishDao().upsertPityStates(res.updatedStates)
+                }
+            }
+            _showWishImportModal.value = false
+            showMessage(
+                if (lang == "ru") "Импорт ${res.sourceLabel}: +${res.newAddedCount} круток"
+                else "${res.sourceLabel} imported: +${res.newAddedCount} pulls",
+            )
+        }.onFailure { err ->
+            showMessage(
+                err.message ?: if (lang == "ru") "Ошибка импорта .xlsx Paimon.moe" else "Failed to import Paimon.moe .xlsx",
+            )
+        }
+    }
+
     fun exportWishesUigf(): String = WishImportEngine.exportUigfV4(wishes.value, lang = settings.value.language)
     fun exportWishesPaimonMoe(): String = WishImportEngine.exportPaimonMoeJson(wishes.value, bannerPityStates.value)
+
+    // --- HoYoLAB Daily Check-In ---
+
+    fun markHoyolabCheckedInToday() = viewModelScope.launch {
+        val dayKey = TodayDungeonResolver.currentServerDayKey(settings.value.server)
+        prefs.setLastHoyolabCheckInDay(dayKey)
+    }
 
     // --- Promo Codes ---
 
@@ -1514,10 +1550,22 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
     }
 
-    // --- Android Share Intent / File Routing ---
+    // --- Android Share Intent / File & Notification Routing ---
 
     fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val notifTab = intent.getStringExtra(ResinNotificationScheduler.EXTRA_NOTIFICATION_TAB)
+        if (!notifTab.isNullOrBlank()) {
+            intent.removeExtra(ResinNotificationScheduler.EXTRA_NOTIFICATION_TAB)
+            when (notifTab.lowercase()) {
+                "plan" -> selectTab(MainTab.PLAN)
+                "calc" -> selectTab(MainTab.CALC)
+                "archive" -> selectTab(MainTab.ARCHIVE)
+                "wishes" -> selectTab(MainTab.WISHES)
+                "more" -> selectTab(MainTab.MORE)
+            }
+            return
+        }
         val action = intent.action
         if (action == Intent.ACTION_SEND) {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
@@ -1528,10 +1576,10 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
             @Suppress("DEPRECATION")
             val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
             if (streamUri != null) {
-                readUriAndRouteJson(streamUri)
+                readUriAndRouteFile(streamUri)
             }
         } else if (action == Intent.ACTION_VIEW) {
-            intent.data?.let { readUriAndRouteJson(it) }
+            intent.data?.let { readUriAndRouteFile(it) }
         }
     }
 
@@ -1551,13 +1599,20 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
         routeRawJson(text)
     }
 
-    private fun readUriAndRouteJson(uri: Uri) = viewModelScope.launch {
-        val raw = withContext(Dispatchers.IO) {
+    private fun readUriAndRouteFile(uri: Uri) = viewModelScope.launch {
+        val bytes = withContext(Dispatchers.IO) {
             runCatching {
-                appContext.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             }.getOrNull()
         }
-        if (!raw.isNullOrBlank()) {
+        if (bytes == null || bytes.isEmpty()) return@launch
+        if (WishImportEngine.isZipOrXlsxBytes(bytes)) {
+            selectTab(MainTab.WISHES)
+            importWishesFromXlsx(bytes)
+            return@launch
+        }
+        val raw = bytes.toString(Charsets.UTF_8)
+        if (raw.isNotBlank()) {
             routeRawJson(raw)
         }
     }
@@ -1578,8 +1633,8 @@ class FypViewModel(application: Application) : AndroidViewModel(application) {
                 importWishesFromJson(raw)
             }
             else -> showMessage(
-                if (settings.value.language == "ru") "Не удалось определить тип JSON-файла"
-                else "Unable to detect JSON file type",
+                if (settings.value.language == "ru") "Не удалось определить тип файла (поддерживаются JSON и Paimon.moe .xlsx)"
+                else "Unable to detect file type (JSON and Paimon.moe .xlsx supported)",
             )
         }
     }

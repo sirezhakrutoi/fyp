@@ -102,4 +102,33 @@ class TodayDungeonResolverTest {
         val sundayItems = TodayDungeonResolver.resolveTodayItems(listOf(task), dungeons, mats, "EU", "ru", Instant.parse("2026-12-27T12:00:00Z"))
         assertEquals(1, sundayItems.size)
     }
+
+    @Test
+    fun `HoYoLAB daily check-in indicator clears on tap and re-activates at 04_00 server reset`() {
+        // Before first check-in -> always pending
+        val euBeforeReset = Instant.parse("2026-12-27T02:59:00Z") // EU 03:59 Sun -> still Sat 2026-12-26
+        val euAtReset = Instant.parse("2026-12-27T03:00:00Z")     // EU 04:00 Sun -> flips to Sun 2026-12-27
+        assertEquals("EU:2026-12-26", TodayDungeonResolver.currentServerDayKey("EU", euBeforeReset))
+        assertEquals("EU:2026-12-27", TodayDungeonResolver.currentServerDayKey("EU", euAtReset))
+        assertTrue(TodayDungeonResolver.isHoyolabCheckInPending("", "EU", euBeforeReset))
+
+        // User checks in at 03:59 EU -> saved key "EU:2026-12-26" -> indicator turns OFF
+        val savedKey = TodayDungeonResolver.currentServerDayKey("EU", euBeforeReset)
+        assertEquals(false, TodayDungeonResolver.isHoyolabCheckInPending(savedKey, "EU", euBeforeReset))
+
+        // One minute later at 04:00 EU -> daily reset occurred -> indicator lights up AGAIN
+        assertTrue(TodayDungeonResolver.isHoyolabCheckInPending(savedKey, "EU", euAtReset))
+
+        // Asia (UTC+8): 19:59 UTC is 03:59 next day -> still previous day; 20:00 UTC is 04:00 -> flips!
+        assertEquals("ASIA:2026-12-26", TodayDungeonResolver.currentServerDayKey("Asia", Instant.parse("2026-12-26T19:59:00Z")))
+        assertEquals("ASIA:2026-12-27", TodayDungeonResolver.currentServerDayKey("Asia", Instant.parse("2026-12-26T20:00:00Z")))
+
+        // NA (UTC-5): 08:59 UTC is 03:59 -> still previous day; 09:00 UTC is 04:00 -> flips!
+        assertEquals("NA:2026-12-26", TodayDungeonResolver.currentServerDayKey("NA", Instant.parse("2026-12-27T08:59:00Z")))
+        assertEquals("NA:2026-12-27", TodayDungeonResolver.currentServerDayKey("NA", Instant.parse("2026-12-27T09:00:00Z")))
+
+        // Switching server re-evaluates check-in independently
+        assertTrue(TodayDungeonResolver.isHoyolabCheckInPending(savedKey, "Asia", euBeforeReset))
+    }
 }
+

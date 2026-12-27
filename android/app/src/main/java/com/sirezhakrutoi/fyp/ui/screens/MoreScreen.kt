@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -143,23 +144,33 @@ fun MoreScreen(vm: FypViewModel) {
 
         // Paimon-menu style warm parchment tiles (6 tools in clean 2-column grid)
         item {
+            val hoyolabPending = remember(settings.lastHoyolabCheckInDayKey, settings.server) {
+                TodayDungeonResolver.isHoyolabCheckInPending(settings.lastHoyolabCheckInDayKey, settings.server)
+            }
             val tiles = listOf(
-                Triple(if (ru) "Карта AppSample" else "AppSample Map", Icons.Rounded.Map) { vm.openMap(true) },
-                Triple(if (ru) "HoYoLAB отметка" else "HoYoLAB Check-In", Icons.Rounded.EventAvailable) {
+                MoreTileSpec(if (ru) "Карта AppSample" else "AppSample Map", Icons.Rounded.Map, false) { vm.openMap(true) },
+                MoreTileSpec(if (ru) "HoYoLAB отметка" else "HoYoLAB Check-In", Icons.Rounded.EventAvailable, hoyolabPending) {
+                    vm.markHoyolabCheckedInToday()
                     ExternalLinksHelper.openUrl(context, ExternalLinksHelper.HOYOLAB_CHECKIN_URL, settings.linkBrowserMode)
                 },
-                Triple(if (ru) "Мастер ГГ" else "Traveler Wizard", Icons.Rounded.Person) { vm.setTravelerWizardVisible(true) },
-                Triple(if (ru) "Инвентарь GOOD" else "GOOD Inventory", Icons.Rounded.Inventory2) { vm.setGoodImportVisible(true) },
-                Triple(if (ru) "Полный бэкап" else "Full Backup", Icons.Rounded.Save) { exportBackupLauncher.launch("fyp-full-backup.json") },
-                Triple(if (ru) "Баг или идея" else "Bug or Idea", Icons.Rounded.BugReport) {
+                MoreTileSpec(if (ru) "Мастер ГГ" else "Traveler Wizard", Icons.Rounded.Person, false) { vm.setTravelerWizardVisible(true) },
+                MoreTileSpec(if (ru) "Инвентарь GOOD" else "GOOD Inventory", Icons.Rounded.Inventory2, false) { vm.setGoodImportVisible(true) },
+                MoreTileSpec(if (ru) "Полный бэкап" else "Full Backup", Icons.Rounded.Save, false) { exportBackupLauncher.launch("fyp-full-backup.json") },
+                MoreTileSpec(if (ru) "Баг или идея" else "Bug or Idea", Icons.Rounded.BugReport, false) {
                     ExternalLinksHelper.openUrl(context, ExternalLinksHelper.feedbackBugUrl(), settings.linkBrowserMode)
                 },
             )
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 tiles.chunked(2).forEach { pair ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        pair.forEach { (label, icon, action) ->
-                            ParchmentMenuTile(label = label, icon = icon, onClick = action, modifier = Modifier.weight(1f))
+                        pair.forEach { tile ->
+                            ParchmentMenuTile(
+                                label = tile.label,
+                                icon = tile.icon,
+                                highlightIndicator = tile.highlightIndicator,
+                                onClick = tile.onClick,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
@@ -623,12 +634,20 @@ fun MoreScreen(vm: FypViewModel) {
     }
 }
 
+private data class MoreTileSpec(
+    val label: String,
+    val icon: ImageVector,
+    val highlightIndicator: Boolean,
+    val onClick: () -> Unit,
+)
+
 @Composable
 private fun ParchmentMenuTile(
     label: String,
     icon: ImageVector,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    highlightIndicator: Boolean = false,
 ) {
     val shape = RoundedCornerShape(FypDimens.RadiusCard)
     Surface(
@@ -637,26 +656,42 @@ private fun ParchmentMenuTile(
             .clickable(onClick = onClick),
         shape = shape,
         color = FypColors.ParchmentTile,
-        border = BorderStroke(1.dp, FypColors.GoldMuted.copy(alpha = 0.55f)),
+        border = BorderStroke(
+            width = if (highlightIndicator) 1.75.dp else 1.dp,
+            color = if (highlightIndicator) FypColors.SemWarn else FypColors.GoldMuted.copy(alpha = 0.55f),
+        ),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = FypColors.ParchmentInk,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(Modifier.width(9.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = FypColors.ParchmentInk,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = FypColors.ParchmentInk,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(9.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = FypColors.ParchmentInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (highlightIndicator) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 6.dp, end = 6.dp)
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(FypColors.SemWarn)
+                        .border(1.5.dp, FypColors.ParchmentTile, CircleShape),
+                )
+            }
         }
     }
 }

@@ -3,7 +3,9 @@ package com.sirezhakrutoi.fyp.domain
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.annotation.DrawableRes
@@ -16,6 +18,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.sirezhakrutoi.fyp.MainActivity
 import com.sirezhakrutoi.fyp.R
 import java.util.concurrent.TimeUnit
 
@@ -37,6 +40,34 @@ object ResinNotificationScheduler {
     const val WORK_200 = "resin_notify_200"
     const val KEY_THRESHOLD = "threshold"
     const val KEY_LANG = "lang"
+    const val EXTRA_NOTIFICATION_TAB = "com.sirezhakrutoi.fyp.EXTRA_NOTIFICATION_TAB"
+
+    /** Builds a clean single-top launch Intent opening MainActivity on the requested tab. */
+    fun buildLaunchIntent(context: Context, targetTab: String = "plan"): Intent {
+        return Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_NOTIFICATION_TAB, targetTab)
+        }
+    }
+
+    /** Builds an immutable PendingIntent so tapping any FYP notification reliably opens the app. */
+    fun buildLaunchPendingIntent(
+        context: Context,
+        requestCode: Int,
+        targetTab: String = "plan",
+    ): PendingIntent {
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            buildLaunchIntent(context, targetTab),
+            flags,
+        )
+    }
 
     fun ensureChannel(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -124,10 +155,17 @@ class ResinAlertWorker(
             else "160 Original Resin ready to spend."
         }
 
+        val tapIntent = ResinNotificationScheduler.buildLaunchPendingIntent(
+            context = applicationContext,
+            requestCode = threshold,
+            targetTab = "plan",
+        )
+
         val notif = NotificationCompat.Builder(applicationContext, ResinNotificationScheduler.CHANNEL_ID)
             .setSmallIcon(FypNotificationType.RESIN.smallIconRes)
             .setContentTitle(title)
             .setContentText(body)
+            .setContentIntent(tapIntent)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .build()

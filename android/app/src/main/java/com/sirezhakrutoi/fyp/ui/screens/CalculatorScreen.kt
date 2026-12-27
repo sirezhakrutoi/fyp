@@ -25,8 +25,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
@@ -47,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sirezhakrutoi.fyp.domain.CalculatorMaterialNeed
@@ -86,12 +89,13 @@ fun CalculatorScreen(vm: FypViewModel) {
     val weapons = remember(ds, lang, settings.showBeta) { ds.weapons(lang, settings.showBeta).filter { it.rarity >= 3 } }
 
     val selectedChar = remember(chars, cfg.selectedCharacterId) {
-        chars.firstOrNull { it.id == cfg.selectedCharacterId } ?: chars.firstOrNull()
+        cfg.selectedCharacterId?.let { id -> chars.firstOrNull { it.id == id } }
     }
     val selectedWeapon = remember(weapons, cfg.selectedWeaponId) {
-        weapons.firstOrNull { it.id == cfg.selectedWeaponId } ?: weapons.firstOrNull()
+        cfg.selectedWeaponId?.let { id -> weapons.firstOrNull { it.id == id } }
     }
     val selectedCharName = selectedChar?.let { resolveArchiveCharName(it, traveler, ru) }
+    val hasActiveSelection = if (cfg.mode == CalcMode.CHARACTER) selectedChar != null else selectedWeapon != null
 
     val calcResult = remember(cfg, selectedChar, selectedWeapon, ds.materials, lang, selectedCharName) {
         if (cfg.mode == CalcMode.CHARACTER && selectedChar != null) {
@@ -128,9 +132,8 @@ fun CalculatorScreen(vm: FypViewModel) {
     var showEntityPicker by remember { mutableStateOf(false) }
     var inspectedMaterial by remember { mutableStateOf<CalculatorMaterialNeed?>(null) }
     var levelEditorTarget by remember { mutableStateOf<Boolean?>(null) } // false = current, true = target
-    var moraOwnedInput by remember { mutableStateOf("") }
-    val parsedOwnedMora: Long = remember(moraOwnedInput) {
-        ResourceCalculatorEngine.parseShorthandLong(moraOwnedInput) ?: 0L
+    val parsedOwnedMora: Long = remember(cfg.moraOwnedInput) {
+        ResourceCalculatorEngine.parseShorthandLong(cfg.moraOwnedInput) ?: 0L
     }
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale("ru", "RU")) }
 
@@ -169,58 +172,128 @@ fun CalculatorScreen(vm: FypViewModel) {
             )
         }
 
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            // Clickable Entity Picker Card
-            item {
-                FypCard(
-                    padding = PaddingValues(12.dp),
-                    onClick = { showEntityPicker = true },
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (cfg.mode == CalcMode.CHARACTER && selectedChar != null) {
-                            RarityPortrait(selectedChar.iconUrl, selectedChar.rarity, selectedCharName ?: selectedChar.name, element = selectedChar.element, size = 54.dp)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(selectedCharName ?: selectedChar.name, style = MaterialTheme.typography.titleMedium, color = FypColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val hasGood = accChars.any { it.characterId == selectedChar.id }
-                                Text(
-                                    text = if (hasGood) (if (ru) "Уровни из GOOD · Нажмите для смены" else "Levels from GOOD · Tap to change")
-                                    else (if (ru) "Нажмите, чтобы выбрать другого персонажа" else "Tap to pick another character"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = FypColors.Gold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+        if (!hasActiveSelection) {
+            // Clean, uncluttered empty state on fresh app launch until user picks a character or weapon
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    val isCharMode = cfg.mode == CalcMode.CHARACTER
+                    FypCard(
+                        padding = PaddingValues(horizontal = 18.dp, vertical = 24.dp),
+                        borderColor = FypColors.BorderFrame,
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(FypColors.SurfaceRaised)
+                                    .border(1.dp, FypColors.GoldMuted.copy(alpha = 0.7f), RoundedCornerShape(14.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (isCharMode) Icons.Rounded.Person else Icons.Rounded.AutoFixHigh,
+                                    contentDescription = null,
+                                    tint = FypColors.Gold,
+                                    modifier = Modifier.size(28.dp),
                                 )
                             }
-                        } else if (selectedWeapon != null) {
-                            RarityPortrait(selectedWeapon.iconUrl, selectedWeapon.rarity, selectedWeapon.name, size = 54.dp)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(selectedWeapon.name, style = MaterialTheme.typography.titleMedium, color = FypColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    text = if (ru) "Нажмите, чтобы выбрать другое оружие" else "Tap to pick another weapon",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = FypColors.Gold,
-                                )
-                            }
+                            Text(
+                                text = if (isCharMode) {
+                                    if (ru) "Выберите персонажа" else "Select a Character"
+                                } else {
+                                    if (ru) "Выберите оружие" else "Select a Weapon"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = FypColors.TextPrimary,
+                            )
+                            Text(
+                                text = if (isCharMode) {
+                                    if (ru) "Подсчёт уровней 1–90 с возвышениями, талантов, книжек опыта, Моры и смолы. Выбранный расчёт сохраняется, пока открыто приложение."
+                                    else "Calculate 1–90 levels & ascensions, talents, EXP books, Mora, and resin. Your selection stays active while the app is open."
+                                } else {
+                                    if (ru) "Подсчёт материалов возвышения, волшебной руды усиления, Моры и смолы для любого оружия 3★–5★."
+                                    else "Calculate ascension materials, Mystic Enhancement Ore, Mora, and resin for any 3★–5★ weapon."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FypColors.TextSecondary,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            FypParchmentButton(
+                                text = if (isCharMode) {
+                                    if (ru) "Выбрать персонажа" else "Pick Character"
+                                } else {
+                                    if (ru) "Выбрать оружие" else "Pick Weapon"
+                                },
+                                icon = Icons.Rounded.Search,
+                                onClick = { showEntityPicker = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = FypColors.TextSecondary)
                     }
                 }
             }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Clickable Entity Picker Card
+                item {
+                    FypCard(
+                        padding = PaddingValues(12.dp),
+                        onClick = { showEntityPicker = true },
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (cfg.mode == CalcMode.CHARACTER && selectedChar != null) {
+                                RarityPortrait(selectedChar.iconUrl, selectedChar.rarity, selectedCharName ?: selectedChar.name, element = selectedChar.element, size = 54.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(selectedCharName ?: selectedChar.name, style = MaterialTheme.typography.titleMedium, color = FypColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val hasGood = accChars.any { it.characterId == selectedChar.id }
+                                    Text(
+                                        text = if (hasGood) (if (ru) "Уровни из GOOD · Нажмите для смены" else "Levels from GOOD · Tap to change")
+                                        else (if (ru) "Нажмите, чтобы выбрать другого персонажа" else "Tap to pick another character"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = FypColors.Gold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            } else if (selectedWeapon != null) {
+                                RarityPortrait(selectedWeapon.iconUrl, selectedWeapon.rarity, selectedWeapon.name, size = 54.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(selectedWeapon.name, style = MaterialTheme.typography.titleMedium, color = FypColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = if (ru) "Нажмите, чтобы выбрать другое оружие" else "Tap to pick another weapon",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = FypColors.Gold,
+                                    )
+                                }
+                            }
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = FypColors.TextSecondary)
+                        }
+                    }
+                }
 
-            // Exact Levels 1..90 + Explicit Unascended / Ascended (+) Split Card
-            item {
-                FypCard(padding = PaddingValues(12.dp)) {
-                    Text(
-                        text = if (ru) "Уровни и возвышения (нажмите на число для точного ввода)" else "Levels & Ascensions (tap number for exact level)",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = FypColors.Gold,
-                    )
+                // Exact Levels 1..90 + Explicit Unascended / Ascended (+) Split Card
+                item {
+                    FypCard(padding = PaddingValues(12.dp)) {
+                        Text(
+                            text = if (ru) "Уровни и возвышения (нажмите на число для точного ввода)" else "Levels & Ascensions (tap number for exact level)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = FypColors.Gold,
+                        )
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -512,8 +585,8 @@ fun CalculatorScreen(vm: FypViewModel) {
                                     RarityPortrait(moraMat.iconUrl, moraMat.rarity, moraMat.localizedName(lang), size = 32.dp)
                                 }
                                 OutlinedTextField(
-                                    value = moraOwnedInput,
-                                    onValueChange = { moraOwnedInput = it.take(16) },
+                                    value = cfg.moraOwnedInput,
+                                    onValueChange = { raw -> vm.updateCalcConfig { it.copy(moraOwnedInput = raw.take(16)) } },
                                     label = { Text(if (ru) "Есть Моры (напр. 4.5m, 750k)" else "Owned Mora (e.g. 4.5m, 750k)") },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
@@ -528,7 +601,7 @@ fun CalculatorScreen(vm: FypViewModel) {
                                     modifier = Modifier.weight(1f),
                                 )
                             }
-                            if (moraOwnedInput.isNotBlank() && parsedOwnedMora > 0L) {
+                            if (cfg.moraOwnedInput.isNotBlank() && parsedOwnedMora > 0L) {
                                 Text(
                                     text = "= ${numFmt.format(parsedOwnedMora)} ${if (ru) "Моры учтено" else "Mora applied"}",
                                     style = MaterialTheme.typography.labelSmall.tnum(),
@@ -639,7 +712,8 @@ fun CalculatorScreen(vm: FypViewModel) {
                 }
             }
 
-            item { Spacer(Modifier.height(16.dp)) }
+                item { Spacer(Modifier.height(16.dp)) }
+            }
         }
     }
 
